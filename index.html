@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Starships Arcade</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23070b18' stroke='%2338bdf8' stroke-width='3'/%3E%3Cpath d='M32 10 L44 46 L32 39 L20 46 Z' fill='%237dd3fc'/%3E%3C/svg%3E" />
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
@@ -161,13 +162,13 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 12px;
+      gap: 11px;
       text-align: center;
       padding: 20px;
       z-index: 10;
     }
     #overlay h1 {
-      font-size: 32px;
+      font-size: 30px;
       font-weight: 900;
       letter-spacing: 0.03em;
       background: linear-gradient(90deg, #7dd3fc, #c084fc, #f472b6);
@@ -175,11 +176,13 @@
       -webkit-text-fill-color: transparent;
       filter: drop-shadow(0 0 22px rgba(125, 211, 252, 0.35));
     }
-    #overlay p { font-size: 13px; color: #cbd5e1; max-width: 340px; line-height: 1.45; }
+    #overlay p { font-size: 13px; color: #cbd5e1; max-width: 340px; line-height: 1.42; }
+
+    #brandLogo { filter: drop-shadow(0 0 18px rgba(56, 189, 248, 0.55)); }
 
     #previewCanvas {
       width: 112px;
-      height: 82px;
+      height: 76px;
       border-radius: 14px;
       border: 1px solid rgba(125, 211, 252, 0.25);
       background: radial-gradient(circle at 50% 50%, rgba(56, 189, 248, 0.16), rgba(6, 10, 22, 0.92));
@@ -277,10 +280,24 @@
   <canvas id="game"></canvas>
 
   <div id="overlay">
+    <svg id="brandLogo" width="68" height="68" viewBox="0 0 120 120" aria-hidden="true">
+      <defs>
+        <linearGradient id="shipGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#e0f2fe" />
+          <stop offset="55%" stop-color="#38bdf8" />
+          <stop offset="100%" stop-color="#a855f7" />
+        </linearGradient>
+      </defs>
+      <circle cx="60" cy="60" r="50" fill="rgba(9,15,32,0.85)" stroke="rgba(125,211,252,0.45)" stroke-width="2.5" stroke-dasharray="10 6" />
+      <path d="M60 20 L84 86 L60 72 L36 86 Z" fill="url(#shipGrad)" />
+      <ellipse cx="60" cy="56" rx="7" ry="13" fill="#060a16" />
+      <circle cx="60" cy="94" r="6" fill="#f472b6" />
+    </svg>
+
     <h1 id="title">Starships Arcade</h1>
     <p id="desc">Веди корабль пальцем. Прокачивай урон и темп, копи ульту и сноси дредноутов.</p>
 
-    <canvas id="previewCanvas" width="224" height="164"></canvas>
+    <canvas id="previewCanvas" width="224" height="152"></canvas>
 
     <div class="hangar glass">
       <div class="hangar-row">
@@ -428,6 +445,7 @@
 
     let state = "menu";
     let score = 0, wave = 1, kills = 0, combo = 1, comboTimer = 0, frame = 0, ultCharge = 0, shake = 0, flash = 0;
+    let scoreSent = false;
 
     let player = {
       x: W / 2, y: H - 120, r: 20,
@@ -459,6 +477,7 @@
 
     function resetGame() {
       score = 0; wave = 1; kills = 0; combo = 1; comboTimer = 0; frame = 0; ultCharge = 0; shake = 0; flash = 0;
+      scoreSent = false;
       bullets = []; enemyBullets = []; enemies = []; powerups = []; particles = []; rings = []; popups = []; trail = []; boss = null;
       player = {
         x: W / 2, y: H - 120, r: 20,
@@ -466,6 +485,33 @@
       };
       el.bossWrap.classList.add("hidden");
       syncHud();
+    }
+
+    function buildPayload() {
+      return JSON.stringify({
+        action: "game_score",
+        score, best: bestScore, wave, kills,
+        credits: meta.credits, skin: meta.skin, achievements: meta.achievements.length
+      });
+    }
+
+    function sendScoreToBot(auto = false) {
+      if (scoreSent) return;
+      scoreSent = true;
+      const payload = buildPayload();
+      if (tg) {
+        el.desc.textContent = auto ? "Результат автоматически отправляется боту..." : "Отправляем результат боту...";
+        setTimeout(() => {
+          try {
+            tg.sendData(payload);
+          } catch (_) {
+            scoreSent = false;
+            el.sendBtn.classList.remove("hidden");
+          }
+        }, auto ? 650 : 0);
+      } else {
+        alert(payload);
+      }
     }
 
     function movePlayer(clientX, clientY) {
@@ -550,6 +596,7 @@
       el.sendBtn.classList.remove("hidden");
       el.overlay.classList.remove("hidden");
       saveMeta();
+      sendScoreToBot(true);
     }
 
     function shoot() {
@@ -638,7 +685,6 @@
       targetCtx.shadowColor = skin.glow;
       targetCtx.shadowBlur = 22;
 
-      // Сопла двигателей
       const flameLen = 11 + Math.sin(t * 0.45) * 5;
       targetCtx.fillStyle = skin.flame;
       targetCtx.beginPath();
@@ -648,7 +694,6 @@
       targetCtx.closePath();
       targetCtx.fill();
 
-      // Крылья-перехватчики
       targetCtx.fillStyle = skin.wing;
       targetCtx.beginPath();
       targetCtx.moveTo(0, -10);
@@ -659,7 +704,6 @@
       targetCtx.closePath();
       targetCtx.fill();
 
-      // Корпус
       const bodyGrad = targetCtx.createLinearGradient(0, -r - 14, 0, r + 4);
       bodyGrad.addColorStop(0, skin.core);
       bodyGrad.addColorStop(0.45, skin.ship);
@@ -673,7 +717,6 @@
       targetCtx.closePath();
       targetCtx.fill();
 
-      // Кабина
       targetCtx.fillStyle = "#0f172a";
       targetCtx.beginPath();
       targetCtx.ellipse(0, -1, 4.5, 9, 0, 0, Math.PI * 2);
@@ -693,7 +736,7 @@
       const skin = SKINS[meta.skin] || SKINS.neon;
       pctx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
       const bob = Math.sin(frame * 0.06) * 4;
-      drawShipTo(pctx, previewCanvas.width / 2, previewCanvas.height / 2 + 6 + bob, 22, skin, frame, false, player.shield > 0);
+      drawShipTo(pctx, previewCanvas.width / 2, previewCanvas.height / 2 + 6 + bob, 21, skin, frame, false, player.shield > 0);
     }
 
     function drawBackground() {
@@ -704,7 +747,6 @@
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, W, H);
 
-      // Туманности
       const n1 = ctx.createRadialGradient(W * 0.22, H * 0.22, 10, W * 0.22, H * 0.22, W * 0.65);
       n1.addColorStop(0, "rgba(56, 189, 248, 0.14)");
       n1.addColorStop(1, "rgba(0,0,0,0)");
@@ -717,7 +759,6 @@
       ctx.fillStyle = n2;
       ctx.fillRect(0, 0, W, H);
 
-      // Планеты
       for (const pl of planets) {
         const px = pl.x * W, py = pl.y * H;
         const g = ctx.createRadialGradient(px - pl.r * 0.35, py - pl.r * 0.35, 4, px, py, pl.r);
@@ -735,7 +776,6 @@
         ctx.restore();
       }
 
-      // Звёзды
       for (const layer of starLayers) {
         for (const s of layer) {
           if (state === "playing") s.y += s.v * (1 + wave * 0.08);
@@ -769,7 +809,6 @@
         shoot();
         spawnEntities();
 
-        // Плазменные снаряды
         ctx.save();
         ctx.shadowColor = skin.glow;
         ctx.shadowBlur = 14;
@@ -784,7 +823,6 @@
         }
         ctx.restore();
 
-        // Астероиды / перехватчики
         for (let i = enemies.length - 1; i >= 0; i--) {
           const eObj = enemies[i];
           eObj.y += eObj.vy;
@@ -837,7 +875,6 @@
           if (eObj && eObj.y - eObj.r > H) enemies.splice(i, 1);
         }
 
-        // Дредноут
         if (boss) {
           boss.y += boss.y < 155 ? 1.6 : 0;
           boss.x += boss.vx;
@@ -865,7 +902,6 @@
           ctx.fillStyle = grad;
           ctx.beginPath(); ctx.arc(0, 0, boss.r, 0, Math.PI * 2); ctx.fill();
 
-          // Орбитальные модули босса
           for (let m = 0; m < 3; m++) {
             const a = boss.angle + (m * Math.PI * 2) / 3;
             ctx.fillStyle = "#fde047";
@@ -904,7 +940,6 @@
           }
         }
 
-        // Снаряды босса
         ctx.save();
         ctx.shadowColor = "rgba(251,113,133,0.9)";
         ctx.shadowBlur = 14;
@@ -918,7 +953,6 @@
         }
         ctx.restore();
 
-        // Бонусы
         const icons = { heal: "💚", shield: "🛡️", triple: "⚡" };
         ctx.font = "24px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
         for (let i = powerups.length - 1; i >= 0; i--) {
@@ -941,7 +975,6 @@
         }
       }
 
-      // Кольца взрыва
       for (let i = rings.length - 1; i >= 0; i--) {
         const rg = rings[i];
         rg.r += (rg.maxR - rg.r) * 0.15 + 2.5;
@@ -954,7 +987,6 @@
       }
       ctx.globalAlpha = 1;
 
-      // Искры
       for (let i = particles.length - 1; i >= 0; i--) {
         const pt = particles[i];
         pt.x += pt.vx; pt.y += pt.vy; pt.life--;
@@ -965,7 +997,6 @@
       }
       ctx.globalAlpha = 1;
 
-      // Всплывающие числа
       ctx.font = "900 14px sans-serif";
       ctx.textAlign = "center";
       for (let i = popups.length - 1; i >= 0; i--) {
@@ -979,7 +1010,6 @@
       }
       ctx.globalAlpha = 1;
 
-      // Вспышка экрана
       if (flash > 0) {
         ctx.fillStyle = `rgba(255, 255, 255, ${flash})`;
         ctx.fillRect(-30, -30, W + 60, H + 60);
@@ -1039,15 +1069,7 @@
       el.soundBtn.textContent = soundEnabled ? "🔊 Звук" : "🔇 Тихо";
     });
 
-    el.sendBtn.addEventListener("click", () => {
-      const payload = JSON.stringify({
-        action: "game_score",
-        score, best: bestScore, wave, kills,
-        credits: meta.credits, skin: meta.skin, achievements: meta.achievements.length
-      });
-      if (tg) tg.sendData(payload);
-      else alert(payload);
-    });
+    el.sendBtn.addEventListener("click", () => sendScoreToBot(false));
 
     requestAnimationFrame(loop);
   </script>
