@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -10,23 +11,25 @@ from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup, WebAppIn
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 GAME_URL = "https://4p92r5mfpt-web.github.io/starships-bot/"
 SCORES_FILE = Path("scores.json")
+DAILY_FILE = Path("daily_claims.json")
+DAILY_REWARD = 50
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
 
-def load_scores() -> dict:
-    if not SCORES_FILE.exists():
+def load_json_dict(path: Path) -> dict:
+    if not path.exists():
         return {}
     try:
-        data = json.loads(SCORES_FILE.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
 
-def save_scores(data: dict) -> None:
-    SCORES_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+def save_json_dict(path: Path, data: dict) -> None:
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def main_keyboard() -> ReplyKeyboardMarkup:
@@ -36,6 +39,7 @@ def main_keyboard() -> ReplyKeyboardMarkup:
             [
                 KeyboardButton(text="🏆 Топ игроков"),
                 KeyboardButton(text="🛸 Профиль"),
+                KeyboardButton(text="🎁 Бонус"),
             ],
         ],
         resize_keyboard=True,
@@ -53,7 +57,7 @@ async def cmd_start(message: Message):
 @dp.message(Command("top"))
 @dp.message(F.text == "🏆 Топ игроков")
 async def cmd_top(message: Message):
-    scores = load_scores()
+    scores = load_json_dict(SCORES_FILE)
     if not scores:
         await message.answer("Пока рекордов нет. Сыграй первым!", reply_markup=main_keyboard())
         return
@@ -72,10 +76,10 @@ async def cmd_top(message: Message):
 @dp.message(F.text == "🛸 Профиль")
 async def cmd_stats(message: Message):
     uid = str(message.from_user.id) if message.from_user else "unknown"
-    row = load_scores().get(uid)
+    row = load_json_dict(SCORES_FILE).get(uid)
     if not row:
         await message.answer(
-            "Статистики пока нет — сыграй первый заезд и отправь счёт из игры.",
+            "Статистики пока нет — сыграй первый заезд, результат отправится сам.",
             reply_markup=main_keyboard(),
         )
         return
@@ -88,6 +92,44 @@ async def cmd_stats(message: Message):
         f"• Кредиты: **{int(row.get('credits', 0))}**\n"
         f"• Ачивок: **{int(row.get('achievements', 0))}**\n"
         f"• Скин: `{row.get('skin', 'neon')}`",
+        parse_mode="Markdown",
+        reply_markup=main_keyboard(),
+    )
+
+
+@dp.message(Command("bonus"))
+@dp.message(F.text == "🎁 Бонус")
+async def cmd_bonus(message: Message):
+    uid = str(message.from_user.id) if message.from_user else "unknown"
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    claims = load_json_dict(DAILY_FILE)
+    if claims.get(uid) == today:
+        await message.answer(
+            "Сегодня ты уже забрал бонус. Возвращайся завтра (по UTC).",
+            reply_markup=main_keyboard(),
+        )
+        return
+
+    claims[uid] = today
+    save_json_dict(DAILY_FILE, claims)
+
+    scores = load_json_dict(SCORES_FILE)
+    row = scores.get(uid, {
+        "name": (message.from_user.full_name if message.from_user else "Пилот")[:32],
+        "best": 0,
+        "wave": 1,
+        "kills": 0,
+        "credits": 0,
+        "achievements": 0,
+        "skin": "neon",
+    })
+    row["credits"] = int(row.get("credits", 0)) + DAILY_REWARD
+    scores[uid] = row
+    save_json_dict(SCORES_FILE, scores)
+
+    await message.answer(
+        f"🎁 Получено **+{DAILY_REWARD} кредитов**! На балансе: **{row['credits']}**.",
         parse_mode="Markdown",
         reply_markup=main_keyboard(),
     )
@@ -115,7 +157,7 @@ async def handle_web_app_data(message: Message):
     achievements = max(0, int(payload.get("achievements", 0)))
     skin = str(payload.get("skin", "neon"))[:16]
 
-    scores = load_scores()
+    scores = load_json_dict(SCORES_FILE)
     prev = scores.get(uid, {})
 
     best = max(int(prev.get("best", 0)), score)
@@ -133,7 +175,7 @@ async def handle_web_app_data(message: Message):
         "achievements": max_achievements,
         "skin": skin,
     }
-    save_scores(scores)
+    save_json_dict(SCORES_FILE, scores)
 
     await message.answer(
         f"Результат сохранён!\n"
