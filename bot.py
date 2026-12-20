@@ -4,10 +4,14 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import time
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     KeyboardButton,
     LabeledPrice,
     Message,
@@ -26,6 +30,9 @@ DB_PATH = DATA_DIR / "starships.db"
 DAILY_BASE_REWARD = 50
 DAILY_STREAK_STEP = 15
 DAILY_MAX_REWARD = 140
+
+WEBAPP_COOLDOWN_SEC = 12
+_last_webapp_ts: dict[str, float] = {}
 
 ALLOWED_MODES = {"normal", "turbo", "boss_rush"}
 MODE_LABELS = {
@@ -111,6 +118,45 @@ def main_keyboard() -> ReplyKeyboardMarkup:
     )
 
 
+def mode_top_keyboard(active_mode: str = "normal") -> InlineKeyboardMarkup:
+    buttons = []
+    for mode_key, label in MODE_LABELS.items():
+        mark = "• " if mode_key == active_mode else ""
+        buttons.append(
+            InlineKeyboardButton(text=f"{mark}{label}", callback_data=f"mtop:{mode_key}")
+        )
+    return InlineKeyboardMarkup(inline_keyboard=[buttons])
+
+
+def render_mode_top(mode: str) -> str:
+    mode_key = mode if mode in ALLOWED_MODES else "normal"
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT p.name, p.vip_stars, m.best_score, m.max_wave, m.runs
+            FROM mode_records m
+            JOIN players p ON p.user_id = m.user_id
+            WHERE m.mode = ? AND m.best_score > 0
+            ORDER BY m.best_score DESC, m.max_wave DESC
+            LIMIT 10
+            """,
+            (mode_key,),
+        ).fetchall()
+
+    title = MODE_LABELS.get(mode_key, mode_key)
+    if not rows:
+        return f"🏁 **Топ ({title}):** пока пусто. Сыграй первый заезд!"
+
+    lines = [f"🏁 **Топ ({title}):**"]
+    for idx, r in enumerate(rows, start=1):
+        vip = " ⭐" if int(r["vip_stars"]) > 0 else ""
+        lines.append(
+            f"{idx}. {r['name']}{vip} — **{int(r['best_score'])}** "
+            f"(волна {int(r['max_wave'])}, {int(r['runs'])} выл.)"
+        )
+    return "\n".join(lines)
+
+
 def ensure_player(conn: sqlite3.Connection, uid: str, name: str, now_iso: str) -> None:
     conn.execute(
         """
@@ -126,10 +172,63 @@ def ensure_player(conn: sqlite3.Connection, uid: str, name: str, now_iso: str) -
 
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
+    parts = (message.text or "").split(maxsplit=1)
+    arg = parts[1].strip() if len(parts) > 1 else ""
+
+    if arg.startswith("duel_") and message.from_user:
+        target_uid = arg.removeprefix("duel_").strip()
+        with get_conn() as conn:
+            rival = conn.execute(
+                "SELECT name, best, wave FROM players WHERE user_id = ?",
+                (target_uid,),
+            ).fetchone()
+        if rival and target_uid != str(message.from_user.id):
+            await message.answer(
+                f"⚔️ **Вызов принят!**\n"
+                f"Пилот **{rival['name']}** держит рекорд **{int(rival['best'])}** "
+                f"(волна {int(rival['wave'])}). Сможешь перебить?",
+                parse_mode="Markdown",
+                reply_markup=main_keyboard(),
+            )
+            return
+
+    me = await bot.get_me()
+    duel_link = (
+        f"https://t.me/{me.username}?start=duel_{message.from_user.id}"
+        if (me.username and message.from_user)
+        else ""
+    )
+    extra = f"\n\n⚔️ Ссылка для дуэли: `{duel_link}`" if duel_link else ""
+
     await message.answer(
-        "Бот готов к вылету. Выбирай режим в ангаре, бей рекорды и забирай бонусы:",
+        f"Бот готов к вылету. Выбирай режим в ангаре, бей рекорды и забирай бонусы:{extra}",
+        parse_mode="Markdown",
         reply_markup=main_keyboard(),
     )
+
+
+@dp.message(Command("mode_top"))
+async def cmd_mode_top(message: Message):
+    await message.answer(
+        render_mode_top("normal"),
+        parse_mode="Markdown",
+        reply_markup=mode_top_keyboard("normal"),
+    )
+
+
+@dp.callback_query(F.data.startswith("mtop:"))
+async def on_mode_top_callback(callback: CallbackQuery):
+    mode_key = (callback.data or "").split(":", 1)[1]
+    if mode_key not in ALLOWED_MODES:
+        await callback.answer("Неизвестный режим", show_alert=False)
+        return
+    if callback.message:
+        await callback.message.edit_text(
+            render_mode_top(mode_key),
+            parse_mode="Markdown",
+            reply_markup=mode_top_keyboard(mode_key),
+        )
+    await callback.answer()
 
 
 @dp.message(Command("top"))
@@ -350,6 +449,20 @@ async def on_successful_payment(message: Message):
 
 @dp.message(F.web_app_data)
 async def handle_web_app_data(message: Message):
+    user = message.from_user
+    uid = str(user.id) if user else "unknown"
+    name = (user.full_name if user else "Пилот")[:32]
+
+    now_ts = time.monotonic()
+    prev_ts = _last_webapp_ts.get(uid, 0.0)
+    if now_ts - prev_ts < WEBAPP_COOLDOWN_SEC:
+        await message.answer(
+            "Слишком частая отправка — подожди пару секунд и попробуй снова.",
+            reply_markup=main_keyboard(),
+        )
+        return
+    _last_webapp_ts[uid] = now_ts
+
     try:
         payload = json.loads(message.web_app_data.data)
     except Exception:
@@ -358,10 +471,6 @@ async def handle_web_app_data(message: Message):
 
     if not isinstance(payload, dict) or payload.get("action") != "game_score":
         return
-
-    user = message.from_user
-    uid = str(user.id) if user else "unknown"
-    name = (user.full_name if user else "Пилот")[:32]
 
     mode = str(payload.get("mode", "normal"))
     if mode not in ALLOWED_MODES:
@@ -375,6 +484,9 @@ async def handle_web_app_data(message: Message):
     skin = str(payload.get("skin", "neon"))[:16]
     if skin not in ALLOWED_SKINS:
         skin = "neon"
+
+    if score > 250_000 and kills < 20:
+        print(f"[WARN] suspicious web_app_data uid={uid} mode={mode} score={score} kills={kills} wave={wave}")
 
     now_iso = datetime.now(timezone.utc).isoformat()
 
