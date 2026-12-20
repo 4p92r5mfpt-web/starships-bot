@@ -55,6 +55,17 @@
     }
     #bossFill { width: 100%; height: 100%; background: linear-gradient(90deg, #be123c, #f43f5e, #fb923c, #fde047); }
 
+    #dashBtn {
+      position: fixed; bottom: calc(env(safe-area-inset-bottom, 16px) + 14px); left: 16px;
+      z-index: 5; padding: 13px 16px; border-radius: 999px;
+      border: 1px solid rgba(56, 189, 248, 0.55); background: rgba(11, 18, 38, 0.88);
+      color: #7dd3fc; font-weight: 900; font-size: 13px; cursor: pointer;
+    }
+    #dashBtn.ready {
+      background: linear-gradient(135deg, #38bdf8, #818cf8);
+      color: #061024; border-color: transparent; box-shadow: 0 0 22px rgba(56, 189, 248, 0.7);
+    }
+
     #ultBtn {
       position: fixed; bottom: calc(env(safe-area-inset-bottom, 16px) + 14px); right: 16px;
       z-index: 5; padding: 13px 18px; border-radius: 999px;
@@ -98,7 +109,7 @@
       background: radial-gradient(circle at 50% 50%, rgba(56, 189, 248, 0.16), rgba(6, 10, 22, 0.92));
     }
 
-    .hangar, .ach-box, .stats-box { width: 100%; max-width: 344px; }
+    .hangar, .ach-box, .stats-box, .mode-box { width: 100%; max-width: 344px; }
     .hangar { border-radius: 16px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }
     .hangar-row { display: flex; justify-content: space-between; align-items: center; gap: 7px; }
     .shop-btn {
@@ -113,6 +124,17 @@
       opacity: 0.48; border: 1px solid rgba(148, 163, 184, 0.2);
     }
     .ach-chip.done { opacity: 1; border-color: rgba(250, 204, 21, 0.65); color: #fef08a; }
+
+    .mode-box { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .mode-btn {
+      padding: 8px 6px; border-radius: 12px; font-size: 11.5px; font-weight: 800;
+      color: #cbd5e1; cursor: pointer;
+    }
+    .mode-btn.active {
+      color: #061024;
+      background: linear-gradient(135deg, #7dd3fc, #c084fc);
+      border-color: transparent;
+    }
 
     .stats-box { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
     .stat-card { border-radius: 13px; padding: 8px; font-size: 11.5px; }
@@ -150,6 +172,7 @@
     <div id="bossBar"><div id="bossFill"></div></div>
   </div>
 
+  <button id="dashBtn" class="hidden">💨 Рывок <span id="dashPct">100%</span></button>
   <button id="ultBtn" class="hidden">⚡ Ульта <span id="ultPct">0%</span></button>
   <div id="toast" class="hidden"></div>
 
@@ -171,7 +194,7 @@
     </svg>
 
     <h1 id="title">Starships Arcade</h1>
-    <p id="desc">Веди корабль пальцем. Открывай скины, качай урон и сноси дредноутов.</p>
+    <p id="desc">Классические волны и дредноут каждую 3-ю волну.</p>
 
     <canvas id="previewCanvas" width="216" height="136"></canvas>
 
@@ -197,6 +220,12 @@
       <div class="stat-card glass">Рекорд<strong id="finalBest">0</strong></div>
       <div class="stat-card glass">Волна<strong id="finalWave">1</strong></div>
       <div class="stat-card glass">Сбито<strong id="finalKills">0</strong></div>
+    </div>
+
+    <div class="mode-box" id="modeBox">
+      <button type="button" class="mode-btn glass active" data-mode="normal">Обычный</button>
+      <button type="button" class="mode-btn glass" data-mode="turbo">Турбо</button>
+      <button type="button" class="mode-btn glass" data-mode="boss_rush">Босс-раш</button>
     </div>
 
     <button id="startBtn" class="btn-primary">Запустить вылет</button>
@@ -243,9 +272,10 @@
       score: document.getElementById("score"), wave: document.getElementById("wave"), combo: document.getElementById("combo"),
       hp: document.getElementById("hp"), best: document.getElementById("best"),
       bossWrap: document.getElementById("bossBarWrap"), bossLabel: document.getElementById("bossLabel"), bossFill: document.getElementById("bossFill"),
+      dashBtn: document.getElementById("dashBtn"), dashPct: document.getElementById("dashPct"),
       ultBtn: document.getElementById("ultBtn"), ultPct: document.getElementById("ultPct"), toast: document.getElementById("toast"),
       overlay: document.getElementById("overlay"), title: document.getElementById("title"), desc: document.getElementById("desc"),
-      statsBox: document.getElementById("statsBox"),
+      statsBox: document.getElementById("statsBox"), modeBox: document.getElementById("modeBox"),
       finalScore: document.getElementById("finalScore"), finalBest: document.getElementById("finalBest"),
       finalWave: document.getElementById("finalWave"), finalKills: document.getElementById("finalKills"),
       startBtn: document.getElementById("startBtn"), sendBtn: document.getElementById("sendBtn"),
@@ -303,8 +333,10 @@
       showToast(`🏅 Ачивка: ${label} (+25 🪙)`);
     }
 
-    let state = "menu", score = 0, wave = 1, kills = 0, combo = 1, comboTimer = 0, frame = 0, ultCharge = 0;
-    let shake = 0, flash = 0, hitstop = 0, scoreSent = false;
+    const DASH_MAX = 150;
+    let gameMode = "normal";
+    let state = "menu", score = 0, wave = 1, kills = 0, combo = 1, comboTimer = 0, frame = 0;
+    let ultCharge = 0, dashCooldown = 0, shake = 0, flash = 0, hitstop = 0, scoreSent = false;
     let player = { x: W / 2, y: H - 120, r: 20, hp: 3, maxHp: 3, invuln: 0, shield: 0, tripleTimer: 0, fireCooldown: 0 };
     let bullets = [], enemyBullets = [], enemies = [], powerups = [], particles = [], rings = [], popups = [], trail = [], boss = null;
 
@@ -322,11 +354,19 @@
       el.score.textContent = score; el.wave.textContent = wave; el.combo.textContent = `x${combo}`;
       el.hp.textContent = player.hp; el.best.textContent = bestScore; el.ultPct.textContent = `${ultCharge}%`;
       el.ultBtn.classList.toggle("ready", ultCharge >= 100);
+      const pct = dashCooldown === 0 ? 100 : Math.round((1 - dashCooldown / DASH_MAX) * 100);
+      el.dashPct.textContent = `${pct}%`;
+      el.dashBtn.classList.toggle("ready", dashCooldown === 0);
+    }
+
+    function setActionButtonsVisible(show) {
+      el.dashBtn.classList.toggle("hidden", !show);
+      el.ultBtn.classList.toggle("hidden", !show);
     }
 
     function resetGame() {
-      score = 0; wave = 1; kills = 0; combo = 1; comboTimer = 0; frame = 0; ultCharge = 0;
-      shake = 0; flash = 0; hitstop = 0; scoreSent = false;
+      score = 0; wave = 1; kills = 0; combo = 1; comboTimer = 0; frame = 0;
+      ultCharge = 0; dashCooldown = 0; shake = 0; flash = 0; hitstop = 0; scoreSent = false;
       bullets = []; enemyBullets = []; enemies = []; powerups = []; particles = []; rings = []; popups = []; trail = []; boss = null;
       player = { x: W / 2, y: H - 120, r: 20, hp: 3, maxHp: 3, invuln: 60, shield: 0, tripleTimer: 0, fireCooldown: 0 };
       el.bossWrap.classList.add("hidden"); syncHud();
@@ -336,7 +376,7 @@
       if (scoreSent) return;
       scoreSent = true;
       const payload = JSON.stringify({
-        action: "game_score", score, best: bestScore, wave, kills,
+        action: "game_score", mode: gameMode, score, best: bestScore, wave, kills,
         credits: meta.credits, skin: meta.skin, achievements: meta.achievements.length
       });
       if (tg) {
@@ -421,7 +461,7 @@
       const nextWave = Math.floor(score / 180) + 1;
       if (nextWave > wave) {
         wave = nextWave;
-        if (wave % 3 === 0 && !boss) {
+        if (gameMode !== "boss_rush" && wave % 3 === 0 && !boss) {
           boss = createBoss(wave);
           el.bossWrap.classList.remove("hidden");
           showToast("👾 Дредноут вошёл в сектор!");
@@ -443,10 +483,11 @@
     }
 
     function gameOver() {
-      state = "gameover"; el.ultBtn.classList.add("hidden"); el.bossWrap.classList.add("hidden");
+      state = "gameover"; setActionButtonsVisible(false); el.bossWrap.classList.add("hidden");
       el.title.textContent = "Корабль уничтожен";
       el.finalScore.textContent = score; el.finalBest.textContent = bestScore; el.finalWave.textContent = wave; el.finalKills.textContent = kills;
-      el.statsBox.classList.remove("hidden"); el.startBtn.textContent = "Вылететь снова"; el.sendBtn.classList.remove("hidden"); el.overlay.classList.remove("hidden");
+      el.statsBox.classList.remove("hidden"); el.modeBox.classList.remove("hidden");
+      el.startBtn.textContent = "Вылететь снова"; el.sendBtn.classList.remove("hidden"); el.overlay.classList.remove("hidden");
       saveMeta(); sendScoreToBot(true);
     }
 
@@ -463,6 +504,17 @@
       } else bullets.push({ x: player.x, y: player.y - 24, vx: 0, vy: -11.5, dmg });
     }
 
+    function triggerDash() {
+      if (state !== "playing" || dashCooldown > 0) return;
+      dashCooldown = DASH_MAX;
+      player.invuln = Math.max(player.invuln, 22);
+      player.y = Math.max(125, player.y - 54);
+      shake = Math.max(shake, 6);
+      spawnBurst(player.x, player.y + 18, "#38bdf8", 12);
+      addPopup(player.x, player.y - 26, "DASH", "#7dd3fc");
+      playTone(540, 0.08, "triangle", 0.04); haptic("impact"); syncHud();
+    }
+
     function triggerUlt() {
       if (state !== "playing" || ultCharge < 100) return;
       ultCharge = 0; shake = 18; flash = 0.35; enemyBullets = [];
@@ -474,16 +526,18 @@
     }
 
     function spawnEntities() {
-      const rate = Math.max(15, 35 - wave * 2);
+      const rateBase = gameMode === "turbo" ? 11 : 15;
+      const rate = Math.max(rateBase, (gameMode === "turbo" ? 26 : 35) - wave * 2);
       if (!boss && frame % rate === 0) {
         const roll = Math.random();
         const kind = roll < 0.2 ? "dasher" : roll < 0.52 ? "weaver" : "rock";
         const r = kind === "dasher" ? 13 : kind === "weaver" ? 15 : Math.random() * 12 + 16;
         const x = Math.random() * (W - r * 2) + r;
+        const speedBoost = gameMode === "turbo" ? 1.25 : 1;
         enemies.push({
           x, baseX: x, y: -r, r,
           hp: kind === "rock" ? 2 + Math.floor(wave / 3) : 1,
-          vy: kind === "dasher" ? 6.2 + Math.min(wave * 0.35, 3.5) : 2.7 + Math.min(wave * 0.3, 3.2),
+          vy: (kind === "dasher" ? 6.2 + Math.min(wave * 0.35, 3.5) : 2.7 + Math.min(wave * 0.3, 3.2)) * speedBoost,
           phase: Math.random() * Math.PI * 2, rot: Math.random() * Math.PI * 2, vr: (Math.random() - 0.5) * 0.08, kind
         });
       }
@@ -567,10 +621,19 @@
           bullets.splice(j, 1); boss.hp -= b.dmg * (hasShield ? 0.4 : 1.0); boss.flash = 3;
           spawnBurst(b.x, b.y, hasShield ? "#38bdf8" : "#fb7185", 5);
           if (boss.hp <= 0) {
-            kills += 5; meta.credits += 30; unlockAch("boss1", "Гроза боссов");
+            kills += 5; meta.credits += gameMode === "boss_rush" ? 45 : 30; unlockAch("boss1", "Гроза боссов");
             const gained = addScore(200); addPopup(boss.x, boss.y, `+${gained}!`, "#facc15");
             spawnBurst(boss.x, boss.y, "#facc15", 38); hitstop = 5; shake = 22; flash = 0.32;
-            playTone(110, 0.35, "sawtooth", 0.07); boss = null; enemyBullets = []; el.bossWrap.classList.add("hidden"); break;
+            playTone(110, 0.35, "sawtooth", 0.07); enemyBullets = [];
+            if (gameMode === "boss_rush") {
+              wave++;
+              boss = createBoss(wave);
+              showToast(`👑 Следующий дредноут · Волна ${wave}!`);
+            } else {
+              boss = null;
+              el.bossWrap.classList.add("hidden");
+            }
+            break;
           }
         }
       }
@@ -582,6 +645,19 @@
         el.bossFill.style.width = `${Math.max(0, (boss.hp / boss.maxHp) * 100)}%`;
         if (dist(player, boss) < player.r + boss.r) damagePlayer();
       }
+    }
+
+    function drawDasherWarnings() {
+      if (boss) return;
+      const upcoming = enemies.filter((e) => e.kind === "dasher" && e.y > -e.r && e.y < 75);
+      ctx.save();
+      for (const eObj of upcoming) {
+        ctx.fillStyle = "rgba(251, 146, 60, 0.92)";
+        ctx.font = "900 13px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("⚠️", eObj.x, 108);
+      }
+      ctx.restore();
     }
 
     function drawBossTelegraph() {
@@ -688,6 +764,7 @@
           if (player.invuln > 0) player.invuln--;
           if (player.fireCooldown > 0) player.fireCooldown--;
           if (player.tripleTimer > 0) player.tripleTimer--;
+          if (dashCooldown > 0) { dashCooldown--; if (dashCooldown === 0 || dashCooldown % 10 === 0) syncHud(); }
           if (comboTimer > 0 && --comboTimer === 0 && combo > 1) { combo = 1; syncHud(); }
           shoot(); spawnEntities();
 
@@ -707,7 +784,8 @@
               if (dist(b, eObj) < eObj.r + 6) {
                 bullets.splice(j, 1); eObj.hp -= b.dmg; spawnBurst(b.x, b.y, "#fde047", 5);
                 if (eObj.hp <= 0) {
-                  kills++; meta.credits += 1; ultCharge = Math.min(100, ultCharge + 8); combo = Math.min(8, combo + 1);
+                  kills++; meta.credits += gameMode === "turbo" ? 2 : 1;
+                  ultCharge = Math.min(100, ultCharge + 8); combo = Math.min(8, combo + 1);
                   if (combo >= 5) unlockAch("combo5", "Серия x5");
                   if (kills >= 50) unlockAch("kills50", "50 сбитых");
                   const gained = addScore(15); addPopup(eObj.x, eObj.y, `+${gained}`); playTone(260, 0.09, "square", 0.035);
@@ -739,6 +817,7 @@
           }
         }
 
+        drawDasherWarnings();
         drawBossTelegraph();
 
         ctx.save(); ctx.shadowColor = skin.glow; ctx.shadowBlur = 14; ctx.fillStyle = skin.bullet;
@@ -783,6 +862,19 @@
       requestAnimationFrame(loop);
     }
 
+    el.modeBox.addEventListener("click", (e) => {
+      const btn = e.target.closest(".mode-btn");
+      if (!btn) return;
+      gameMode = btn.dataset.mode;
+      for (const item of el.modeBox.querySelectorAll(".mode-btn")) item.classList.toggle("active", item === btn);
+      const hints = {
+        normal: "Классические волны и дредноут каждую 3-ю волну.",
+        turbo: "Высокий темп, быстрые враги и бонусные кредиты.",
+        boss_rush: "Сразу схватка с дредноутом — без ожидания волн."
+      };
+      el.desc.textContent = hints[gameMode];
+    });
+
     el.skinBtn.addEventListener("click", () => {
       const nextSkin = SKIN_ORDER[(SKIN_ORDER.indexOf(meta.skin) + 1) % SKIN_ORDER.length];
       if (meta.unlockedSkins.includes(nextSkin)) { meta.skin = nextSkin; saveMeta(); drawPreview(); return; }
@@ -794,18 +886,29 @@
     });
     el.upgDmgBtn.addEventListener("click", () => { const cost = meta.dmgLv * 50; if (meta.credits >= cost && meta.dmgLv < 6) { meta.credits -= cost; meta.dmgLv++; saveMeta(); playTone(620, 0.12, "triangle", 0.05); } });
     el.upgRateBtn.addEventListener("click", () => { const cost = meta.rateLv * 50; if (meta.credits >= cost && meta.rateLv < 6) { meta.credits -= cost; meta.rateLv++; saveMeta(); playTone(840, 0.12, "triangle", 0.05); } });
+    el.dashBtn.addEventListener("click", triggerDash);
     el.ultBtn.addEventListener("click", triggerUlt);
 
     el.startBtn.addEventListener("click", () => {
-      resetGame(); el.overlay.classList.add("hidden"); el.sendBtn.classList.add("hidden"); el.statsBox.classList.add("hidden"); el.ultBtn.classList.remove("hidden"); state = "playing";
+      resetGame();
+      if (gameMode === "boss_rush") {
+        wave = 3;
+        boss = createBoss(wave);
+        el.bossWrap.classList.remove("hidden");
+        showToast("👑 Босс-раш начался!");
+      }
+      el.overlay.classList.add("hidden"); el.sendBtn.classList.add("hidden");
+      el.statsBox.classList.add("hidden"); el.modeBox.classList.add("hidden");
+      setActionButtonsVisible(true); state = "playing";
     });
     el.pauseBtn.addEventListener("click", () => {
       if (state === "playing") {
-        state = "paused"; el.pauseBtn.textContent = "▶️ Далее"; el.ultBtn.classList.add("hidden");
+        state = "paused"; el.pauseBtn.textContent = "▶️ Далее"; setActionButtonsVisible(false);
         el.title.textContent = "Пауза"; el.desc.textContent = "Можно сменить скин, прокачаться или вернуться в бой.";
-        el.statsBox.classList.add("hidden"); el.sendBtn.classList.add("hidden"); el.startBtn.textContent = "Продолжить"; el.overlay.classList.remove("hidden");
+        el.statsBox.classList.add("hidden"); el.modeBox.classList.add("hidden");
+        el.sendBtn.classList.add("hidden"); el.startBtn.textContent = "Продолжить"; el.overlay.classList.remove("hidden");
       } else if (state === "paused") {
-        state = "playing"; el.pauseBtn.textContent = "⏸ Пауза"; el.ultBtn.classList.remove("hidden"); el.overlay.classList.add("hidden");
+        state = "playing"; el.pauseBtn.textContent = "⏸ Пауза"; setActionButtonsVisible(true); el.overlay.classList.add("hidden");
       }
     });
     el.soundBtn.addEventListener("click", () => { soundEnabled = !soundEnabled; el.soundBtn.textContent = soundEnabled ? "🔊 Звук" : "🔇 Тихо"; });
