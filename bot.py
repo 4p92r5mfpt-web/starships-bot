@@ -1,35 +1,27 @@
-import asyncio
-import logging
-import os
+import json
+from aiogram import Bot, Dispatcher, F
+from aiogram.filters import CommandStart
+from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup, WebAppInfo
 
-from aiogram import Bot, Dispatcher
-from aiogram.filters import Command
-from aiogram.types import Message
+GAME_URL = "https://4p92r5mfpt-web.github.io/starships-bot/"
 
-logging.basicConfig(level=logging.INFO)
+@dp.message(CommandStart())
+async def cmd_start(message: Message):
+    keyboard = ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="🚀 Играть в Starships", web_app=WebAppInfo(url=GAME_URL))]
+        ],
+        resize_keyboard=True,
+    )
+    await message.answer(
+        "Бот запущен и работает 24/7. Нажми кнопку, чтобы открыть игру:",
+        reply_markup=keyboard,
+    )
 
+@dp.message(F.web_app_data)
+async def handle_web_app_data(message: Message):
+    payload = json.loads(message.web_app_data.data)
+    if payload.get("action") == "game_score":
+        score = payload.get("score", 0)
+        await message.answer(f"Результат принят! Счёт: {score}")
 
-async def main() -> None:
-    token = os.getenv("BOT_TOKEN")
-    if not token:
-        raise RuntimeError("Не задана переменная окружения BOT_TOKEN")
-
-    bot = Bot(token=token)
-    dp = Dispatcher()
-
-    @dp.message(Command("start"))
-    async def cmd_start(message: Message) -> None:
-        await message.answer("Бот запущен и работает 24/7.")
-
-    @dp.message(Command("ping"))
-    async def cmd_ping(message: Message) -> None:
-        await message.answer("pong")
-
-    try:
-        await dp.start_polling(bot)
-    finally:
-        await bot.session.close()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
