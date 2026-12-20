@@ -3,71 +3,189 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Starships Game</title>
+  <title>Starships Arcade</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      background: #0b0f19;
-      color: #fff;
+      background: #070b14;
+      color: #f8fafc;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       overflow: hidden;
       touch-action: none;
+      user-select: none;
     }
     canvas { display: block; width: 100vw; height: 100vh; }
+
     #hud {
       position: fixed;
-      top: 12px;
-      left: 16px;
-      right: 16px;
+      top: 10px;
+      left: 12px;
+      right: 12px;
       display: flex;
       justify-content: space-between;
-      font-size: 16px;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
       font-weight: 700;
       pointer-events: none;
-      text-shadow: 0 2px 6px rgba(0,0,0,0.8);
+      text-shadow: 0 2px 6px rgba(0,0,0,0.85);
+      z-index: 2;
     }
+    .hud-group { display: flex; gap: 10px; flex-wrap: wrap; }
+    .pill {
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      padding: 5px 10px;
+      border-radius: 999px;
+    }
+
+    #topControls {
+      position: fixed;
+      top: 46px;
+      right: 12px;
+      display: flex;
+      gap: 8px;
+      z-index: 3;
+    }
+    .mini-btn {
+      background: rgba(30, 41, 59, 0.9);
+      color: #e2e8f0;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      padding: 6px 10px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    #bossBarWrap {
+      position: fixed;
+      top: 84px;
+      left: 16px;
+      right: 16px;
+      z-index: 2;
+      pointer-events: none;
+    }
+    #bossLabel {
+      font-size: 12px;
+      font-weight: 700;
+      color: #fda4af;
+      margin-bottom: 4px;
+      text-align: center;
+    }
+    #bossBar {
+      width: 100%;
+      height: 10px;
+      background: rgba(15, 23, 42, 0.85);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid rgba(244, 63, 94, 0.5);
+    }
+    #bossFill {
+      width: 100%;
+      height: 100%;
+      background: linear-gradient(90deg, #f43f5e, #fb923c);
+      transition: width 0.1s linear;
+    }
+
     #overlay {
       position: fixed;
       inset: 0;
-      background: rgba(11, 15, 25, 0.85);
+      background: rgba(7, 11, 20, 0.88);
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 16px;
+      gap: 12px;
       text-align: center;
-      padding: 20px;
+      padding: 22px;
+      z-index: 10;
     }
-    #overlay h1 { font-size: 28px; color: #38bdf8; }
-    #overlay p { font-size: 15px; color: #cbd5e1; max-width: 280px; }
-    button {
+    #overlay h1 { font-size: 30px; color: #38bdf8; }
+    #overlay p { font-size: 14px; color: #cbd5e1; max-width: 340px; line-height: 1.45; }
+    .stats-box {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      width: 100%;
+      max-width: 320px;
+      margin: 4px 0;
+    }
+    .stat-card {
+      background: rgba(30, 41, 59, 0.75);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 12px;
+      padding: 8px;
+      font-size: 13px;
+    }
+    .stat-card strong { display: block; font-size: 17px; color: #facc15; }
+
+    .btn-primary {
       background: #38bdf8;
-      color: #0b0f19;
+      color: #070b14;
       border: none;
-      padding: 14px 28px;
-      font-size: 17px;
-      font-weight: 700;
+      padding: 13px 26px;
+      font-size: 16px;
+      font-weight: 800;
       border-radius: 12px;
       cursor: pointer;
+      width: 100%;
+      max-width: 320px;
     }
-    button:active { transform: scale(0.96); }
+    .btn-secondary {
+      background: #22c55e;
+      color: #052e16;
+      border: none;
+      padding: 12px 24px;
+      font-size: 15px;
+      font-weight: 800;
+      border-radius: 12px;
+      cursor: pointer;
+      width: 100%;
+      max-width: 320px;
+    }
     .hidden { display: none !important; }
   </style>
 </head>
 <body>
   <div id="hud">
-    <div>Счёт: <span id="score">0</span></div>
-    <div>Рекорд: <span id="best">0</span></div>
+    <div class="hud-group">
+      <div class="pill">Счёт: <span id="score">0</span></div>
+      <div class="pill">Волна: <span id="wave">1</span></div>
+      <div class="pill">x<span id="combo">1</span></div>
+    </div>
+    <div class="hud-group">
+      <div class="pill">❤️ <span id="hp">3</span></div>
+      <div class="pill">🏆 <span id="best">0</span></div>
+    </div>
+  </div>
+
+  <div id="topControls">
+    <button class="mini-btn" id="soundBtn">🔊 Звук</button>
+    <button class="mini-btn" id="pauseBtn">⏸ Пауза</button>
+  </div>
+
+  <div id="bossBarWrap" class="hidden">
+    <div id="bossLabel">👾 БОСС СЕКТОРА</div>
+    <div id="bossBar"><div id="bossFill"></div></div>
   </div>
 
   <canvas id="game"></canvas>
 
   <div id="overlay">
-    <h1 id="title">🚀 Starships</h1>
-    <p id="desc">Двигай пальцем по экрану, уклоняйся от астероидов и собирай звёзды!</p>
-    <button id="startBtn">Играть</button>
-    <button id="sendBtn" class="hidden">Отправить счёт боту</button>
+    <h1 id="title">🚀 Starships Arcade</h1>
+    <p id="desc">Веди корабль пальцем. Лазер стреляет сам, сбивай астероиды, побеждай боссов и собирай бонусы!</p>
+
+    <div id="statsBox" class="stats-box hidden">
+      <div class="stat-card">Счёт<strong id="finalScore">0</strong></div>
+      <div class="stat-card">Рекорд<strong id="finalBest">0</strong></div>
+      <div class="stat-card">Волна<strong id="finalWave">1</strong></div>
+      <div class="stat-card">Сбито<strong id="finalKills">0</strong></div>
+    </div>
+
+    <button id="startBtn" class="btn-primary">Играть</button>
+    <button id="sendBtn" class="btn-secondary hidden">Отправить счёт боту</button>
   </div>
 
   <script>
@@ -75,17 +193,61 @@
     if (tg) {
       tg.ready();
       tg.expand();
+      tg.setHeaderColor?.("#070b14");
+      tg.setBackgroundColor?.("#070b14");
+    }
+
+    function haptic(type = "impact") {
+      try {
+        if (!tg?.HapticFeedback) return;
+        if (type === "notify") tg.HapticFeedback.notificationOccurred("warning");
+        else tg.HapticFeedback.impactOccurred("light");
+      } catch (_) {}
+    }
+
+    // Простой синтезатор звуков без внешних файлов
+    let soundEnabled = true;
+    let audioCtx = null;
+    function playTone(freq, duration = 0.08, type = "square", gainVal = 0.04) {
+      if (!soundEnabled) return;
+      try {
+        audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.value = freq;
+        gain.gain.value = gainVal;
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+      } catch (_) {}
     }
 
     const canvas = document.getElementById("game");
     const ctx = canvas.getContext("2d");
-    const scoreEl = document.getElementById("score");
-    const bestEl = document.getElementById("best");
-    const overlay = document.getElementById("overlay");
-    const titleEl = document.getElementById("title");
-    const descEl = document.getElementById("desc");
-    const startBtn = document.getElementById("startBtn");
-    const sendBtn = document.getElementById("sendBtn");
+
+    const el = {
+      score: document.getElementById("score"),
+      wave: document.getElementById("wave"),
+      combo: document.getElementById("combo"),
+      hp: document.getElementById("hp"),
+      best: document.getElementById("best"),
+      bossWrap: document.getElementById("bossBarWrap"),
+      bossFill: document.getElementById("bossFill"),
+      overlay: document.getElementById("overlay"),
+      title: document.getElementById("title"),
+      desc: document.getElementById("desc"),
+      statsBox: document.getElementById("statsBox"),
+      finalScore: document.getElementById("finalScore"),
+      finalBest: document.getElementById("finalBest"),
+      finalWave: document.getElementById("finalWave"),
+      finalKills: document.getElementById("finalKills"),
+      startBtn: document.getElementById("startBtn"),
+      sendBtn: document.getElementById("sendBtn"),
+      soundBtn: document.getElementById("soundBtn"),
+      pauseBtn: document.getElementById("pauseBtn")
+    };
 
     let W, H;
     function resize() {
@@ -96,36 +258,60 @@
     window.addEventListener("resize", resize);
 
     let bestScore = Number(localStorage.getItem("starships_best") || 0);
-    bestEl.textContent = bestScore;
+    el.best.textContent = bestScore;
 
-    let running = false;
-    let score = 0;
-    let frame = 0;
-    let player = { x: 0, y: 0, r: 18 };
-    let obstacles = [];
-    let stars = [];
-    let bgStars = Array.from({ length: 60 }, () => ({
+    let state = "menu"; // menu | playing | paused | gameover
+    let score = 0, wave = 1, kills = 0, combo = 1, comboTimer = 0, frame = 0;
+
+    let player = {
+      x: W / 2, y: H - 110, r: 18,
+      hp: 3, maxHp: 3,
+      invuln: 0, shield: 0, tripleTimer: 0, fireCooldown: 0
+    };
+
+    let bullets = [];
+    let enemies = [];
+    let powerups = [];
+    let particles = [];
+    let boss = null;
+
+    const bgStars = Array.from({ length: 75 }, () => ({
       x: Math.random() * W,
       y: Math.random() * H,
-      s: Math.random() * 2 + 0.5,
-      v: Math.random() * 1.5 + 0.5
+      s: Math.random() * 2.2 + 0.5,
+      v: Math.random() * 2.2 + 0.6
     }));
 
+    function syncHud() {
+      el.score.textContent = score;
+      el.wave.textContent = wave;
+      el.combo.textContent = combo;
+      el.hp.textContent = player.hp;
+      el.best.textContent = bestScore;
+    }
+
     function resetGame() {
-      score = 0;
-      frame = 0;
-      obstacles = [];
-      stars = [];
-      player.x = W / 2;
-      player.y = H - 100;
-      scoreEl.textContent = "0";
+      score = 0; wave = 1; kills = 0; combo = 1; comboTimer = 0; frame = 0;
+      bullets = []; enemies = []; powerups = []; particles = []; boss = null;
+      player = {
+        x: W / 2, y: H - 110, r: 18,
+        hp: 3, maxHp: 3,
+        invuln: 60, shield: 0, tripleTimer: 0, fireCooldown: 0
+      };
+      el.bossWrap.classList.add("hidden");
+      syncHud();
     }
 
     function movePlayer(clientX, clientY) {
-      if (!running) return;
-      player.x = Math.max(player.r, Math.min(W - player.r, clientX));
-      player.y = Math.max(player.r + 40, Math.min(H - player.r - 20, clientY - 30));
+      if (state !== "playing") return;
+      player.x = Math.max(player.r + 6, Math.min(W - player.r - 6, clientX));
+      player.y = Math.max(110, Math.min(H - player.r - 24, clientY - 36));
     }
+
+    canvas.addEventListener("touchstart", (e) => {
+      const t = e.touches[0];
+      movePlayer(t.clientX, t.clientY);
+    }, { passive: true });
 
     canvas.addEventListener("touchmove", (e) => {
       const t = e.touches[0];
@@ -136,23 +322,115 @@
       if (e.buttons === 1) movePlayer(e.clientX, e.clientY);
     });
 
-    function spawnObjects() {
-      const speedBoost = Math.min(score / 40, 4);
-      if (frame % Math.max(22, 42 - Math.floor(score / 10)) === 0) {
-        const r = Math.random() * 16 + 14;
-        obstacles.push({
+    function spawnBurst(x, y, color, count = 12) {
+      for (let i = 0; i < count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = Math.random() * 4 + 1;
+        particles.push({
+          x, y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          life: 24 + Math.random() * 14,
+          color
+        });
+      }
+    }
+
+    function addScore(pts) {
+      score += pts * combo;
+      comboTimer = 140;
+      const nextWave = Math.floor(score / 180) + 1;
+      if (nextWave > wave) {
+        wave = nextWave;
+        if (wave % 3 === 0 && !boss) {
+          boss = {
+            x: W / 2, y: -60, r: 42,
+            hp: 45 + wave * 18,
+            maxHp: 45 + wave * 18,
+            vx: 2.2,
+            shootTimer: 45
+          };
+          el.bossWrap.classList.remove("hidden");
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        localStorage.setItem("starships_best", String(bestScore));
+      }
+      syncHud();
+    }
+
+    function damagePlayer() {
+      if (player.invuln > 0) return;
+      if (player.shield > 0) {
+        player.shield--;
+        player.invuln = 45;
+        spawnBurst(player.x, player.y, "#38bdf8", 16);
+        haptic("impact");
+        return;
+      }
+      player.hp--;
+      player.invuln = 75;
+      combo = 1;
+      spawnBurst(player.x, player.y, "#ef4444", 20);
+      playTone(140, 0.22, "sawtooth", 0.06);
+      haptic("notify");
+      syncHud();
+      if (player.hp <= 0) gameOver();
+    }
+
+    function gameOver() {
+      state = "gameover";
+      el.bossWrap.classList.add("hidden");
+      el.title.textContent = "💥 Корабль уничтожен";
+      el.desc.textContent = "Можешь отправить результат боту или сыграть ещё раз.";
+      el.finalScore.textContent = score;
+      el.finalBest.textContent = bestScore;
+      el.finalWave.textContent = wave;
+      el.finalKills.textContent = kills;
+      el.statsBox.classList.remove("hidden");
+      el.startBtn.textContent = "Играть снова";
+      el.sendBtn.classList.remove("hidden");
+      el.overlay.classList.remove("hidden");
+    }
+
+    function shoot() {
+      if (player.fireCooldown > 0) return;
+      player.fireCooldown = 11;
+      playTone(760, 0.05, "triangle", 0.03);
+      if (player.tripleTimer > 0) {
+        bullets.push(
+          { x: player.x, y: player.y - 20, vx: 0, vy: -10, dmg: 1 },
+          { x: player.x - 10, y: player.y - 14, vx: -1.8, vy: -9.5, dmg: 1 },
+          { x: player.x + 10, y: player.y - 14, vx: 1.8, vy: -9.5, dmg: 1 }
+        );
+      } else {
+        bullets.push({ x: player.x, y: player.y - 20, vx: 0, vy: -10, dmg: 1 });
+      }
+    }
+
+    function spawnEntities() {
+      const rate = Math.max(16, 36 - wave * 2);
+      if (!boss && frame % rate === 0) {
+        const isFast = Math.random() < 0.3;
+        const r = isFast ? 13 : Math.random() * 14 + 15;
+        enemies.push({
           x: Math.random() * (W - r * 2) + r,
           y: -r,
           r,
-          v: Math.random() * 2.5 + 3.2 + speedBoost
+          hp: isFast ? 1 : 2 + Math.floor(wave / 3),
+          vy: (isFast ? 5.2 : 2.8) + Math.min(wave * 0.35, 4),
+          color: isFast ? "#f97316" : "#ef4444"
         });
       }
-      if (frame % 55 === 0) {
-        stars.push({
-          x: Math.random() * (W - 30) + 15,
-          y: -15,
-          r: 12,
-          v: 3.5 + speedBoost * 0.5
+      if (frame % 360 === 0) {
+        const kinds = ["heal", "shield", "triple"];
+        powerups.push({
+          x: Math.random() * (W - 40) + 20,
+          y: -18,
+          r: 14,
+          vy: 2.6,
+          kind: kinds[Math.floor(Math.random() * kinds.length)]
         });
       }
     }
@@ -161,103 +439,207 @@
       return Math.hypot(a.x - b.x, a.y - b.y);
     }
 
-    function endGame() {
-      running = false;
-      if (score > bestScore) {
-        bestScore = score;
-        localStorage.setItem("starships_best", String(bestScore));
-        bestEl.textContent = bestScore;
-      }
-      titleEl.textContent = "💥 Столкновение!";
-      descEl.textContent = `Твой счёт: ${score}. Рекорд: ${bestScore}`;
-      startBtn.textContent = "Ещё раз";
-      sendBtn.classList.remove("hidden");
-      overlay.classList.remove("hidden");
-    }
-
     function loop() {
-      ctx.fillStyle = "#0b0f19";
+      ctx.fillStyle = "#070b14";
       ctx.fillRect(0, 0, W, H);
 
-      // Звёздное небо
-      ctx.fillStyle = "rgba(255,255,255,0.6)";
-      for (const b of bgStars) {
-        b.y += b.v;
-        if (b.y > H) { b.y = -4; b.x = Math.random() * W; }
-        ctx.fillRect(b.x, b.y, b.s, b.s);
+      // Звёзды фона
+      ctx.fillStyle = "rgba(255,255,255,0.65)";
+      for (const s of bgStars) {
+        if (state === "playing") s.y += s.v + wave * 0.15;
+        if (s.y > H) { s.y = -4; s.x = Math.random() * W; }
+        ctx.fillRect(s.x, s.y, s.s, s.s);
       }
 
-      if (!running) {
-        requestAnimationFrame(loop);
-        return;
-      }
-
-      frame++;
-      spawnObjects();
-
-      // Астероиды
-      ctx.fillStyle = "#ef4444";
-      for (let i = obstacles.length - 1; i >= 0; i--) {
-        const o = obstacles[i];
-        o.y += o.v;
-        ctx.beginPath();
-        ctx.arc(o.x, o.y, o.r, 0, Math.PI * 2);
-        ctx.fill();
-        if (dist(player, o) < player.r + o.r - 4) {
-          endGame();
-          requestAnimationFrame(loop);
-          return;
+      if (state === "playing") {
+        frame++;
+        if (player.invuln > 0) player.invuln--;
+        if (player.fireCooldown > 0) player.fireCooldown--;
+        if (player.tripleTimer > 0) player.tripleTimer--;
+        if (comboTimer > 0 && --comboTimer === 0 && combo > 1) {
+          combo = 1;
+          syncHud();
         }
-        if (o.y - o.r > H) obstacles.splice(i, 1);
-      }
 
-      // Звёзды (очки)
-      ctx.fillStyle = "#facc15";
-      for (let i = stars.length - 1; i >= 0; i--) {
-        const s = stars[i];
-        s.y += s.v;
-        ctx.beginPath();
-        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-        ctx.fill();
-        if (dist(player, s) < player.r + s.r) {
-          score += 5;
-          scoreEl.textContent = score;
-          stars.splice(i, 1);
-          continue;
+        shoot();
+        spawnEntities();
+
+        // Пули
+        ctx.fillStyle = "#38bdf8";
+        for (let i = bullets.length - 1; i >= 0; i--) {
+          const b = bullets[i];
+          b.x += b.vx;
+          b.y += b.vy;
+          ctx.fillRect(b.x - 2.5, b.y - 10, 5, 14);
+          if (b.y < -20) bullets.splice(i, 1);
         }
-        if (s.y - s.r > H) stars.splice(i, 1);
+
+        // Враги
+        for (let i = enemies.length - 1; i >= 0; i--) {
+          const eObj = enemies[i];
+          eObj.y += eObj.vy;
+          ctx.fillStyle = eObj.color;
+          ctx.beginPath();
+          ctx.arc(eObj.x, eObj.y, eObj.r, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (dist(player, eObj) < player.r + eObj.r - 3) {
+            enemies.splice(i, 1);
+            damagePlayer();
+            continue;
+          }
+
+          for (let j = bullets.length - 1; j >= 0; j--) {
+            const b = bullets[j];
+            if (dist(b, eObj) < eObj.r + 6) {
+              bullets.splice(j, 1);
+              eObj.hp -= b.dmg;
+              spawnBurst(b.x, b.y, "#fde047", 4);
+              if (eObj.hp <= 0) {
+                kills++;
+                combo = Math.min(8, combo + 1);
+                addScore(15);
+                playTone(260, 0.09, "square", 0.04);
+                spawnBurst(eObj.x, eObj.y, eObj.color, 14);
+                enemies.splice(i, 1);
+              }
+              break;
+            }
+          }
+          if (eObj && eObj.y - eObj.r > H) enemies.splice(i, 1);
+        }
+
+        // Босс
+        if (boss) {
+          boss.y += boss.y < 145 ? 1.5 : 0;
+          boss.x += boss.vx;
+          if (boss.x < boss.r + 12 || boss.x > W - boss.r - 12) boss.vx *= -1;
+
+          ctx.fillStyle = "#e11d48";
+          ctx.beginPath();
+          ctx.arc(boss.x, boss.y, boss.r, 0, Math.PI * 2);
+          ctx.fill();
+
+          el.bossFill.style.width = `${Math.max(0, (boss.hp / boss.maxHp) * 100)}%`;
+
+          if (dist(player, boss) < player.r + boss.r) damagePlayer();
+
+          for (let j = bullets.length - 1; j >= 0; j--) {
+            const b = bullets[j];
+            if (dist(b, boss) < boss.r + 6) {
+              bullets.splice(j, 1);
+              boss.hp -= b.dmg;
+              spawnBurst(b.x, b.y, "#fb7185", 4);
+              if (boss.hp <= 0) {
+                kills += 5;
+                addScore(200);
+                spawnBurst(boss.x, boss.y, "#facc15", 32);
+                playTone(110, 0.35, "sawtooth", 0.07);
+                boss = null;
+                el.bossWrap.classList.add("hidden");
+                break;
+              }
+            }
+          }
+        }
+
+        // Бонусы
+        const icons = { heal: "💚", shield: "🛡️", triple: "⚡" };
+        ctx.font = "22px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        for (let i = powerups.length - 1; i >= 0; i--) {
+          const p = powerups[i];
+          p.y += p.vy;
+          ctx.fillText(icons[p.kind], p.x, p.y);
+          if (dist(player, p) < player.r + p.r + 4) {
+            if (p.kind === "heal") player.hp = Math.min(player.maxHp, player.hp + 1);
+            if (p.kind === "shield") player.shield = Math.min(3, player.shield + 1);
+            if (p.kind === "triple") player.tripleTimer = 420;
+            playTone(980, 0.12, "sine", 0.05);
+            syncHud();
+            powerups.splice(i, 1);
+            continue;
+          }
+          if (p.y > H + 30) powerups.splice(i, 1);
+        }
+
+        // Игрок
+        if (player.invuln % 8 < 5) {
+          ctx.fillStyle = "#38bdf8";
+          ctx.beginPath();
+          ctx.moveTo(player.x, player.y - player.r - 8);
+          ctx.lineTo(player.x - player.r, player.y + player.r);
+          ctx.lineTo(player.x + player.r, player.y + player.r);
+          ctx.closePath();
+          ctx.fill();
+
+          if (player.shield > 0) {
+            ctx.strokeStyle = "#22d3ee";
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, player.r + 9, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
       }
 
-      // Пассивный счёт за выживание
-      if (frame % 30 === 0) {
-        score += 1;
-        scoreEl.textContent = score;
+      // Частицы
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const pt = particles[i];
+        pt.x += pt.vx;
+        pt.y += pt.vy;
+        pt.life--;
+        ctx.fillStyle = pt.color;
+        ctx.fillRect(pt.x, pt.y, 4, 4);
+        if (pt.life <= 0) particles.splice(i, 1);
       }
-
-      // Корабль игрока
-      ctx.fillStyle = "#38bdf8";
-      ctx.beginPath();
-      ctx.moveTo(player.x, player.y - player.r - 6);
-      ctx.lineTo(player.x - player.r, player.y + player.r);
-      ctx.lineTo(player.x + player.r, player.y + player.r);
-      ctx.closePath();
-      ctx.fill();
 
       requestAnimationFrame(loop);
     }
 
-    startBtn.addEventListener("click", () => {
+    el.startBtn.addEventListener("click", () => {
       resetGame();
-      overlay.classList.add("hidden");
-      sendBtn.classList.add("hidden");
-      running = true;
+      el.overlay.classList.add("hidden");
+      el.sendBtn.classList.add("hidden");
+      el.statsBox.classList.add("hidden");
+      state = "playing";
     });
 
-    sendBtn.addEventListener("click", () => {
+    el.pauseBtn.addEventListener("click", () => {
+      if (state === "playing") {
+        state = "paused";
+        el.pauseBtn.textContent = "▶️ Далее";
+        el.title.textContent = "⏸ Пауза";
+        el.desc.textContent = "Нажми «Продолжить», чтобы вернуться в бой.";
+        el.statsBox.classList.add("hidden");
+        el.sendBtn.classList.add("hidden");
+        el.startBtn.textContent = "Продолжить";
+        el.overlay.classList.remove("hidden");
+      } else if (state === "paused") {
+        state = "playing";
+        el.pauseBtn.textContent = "⏸ Пауза";
+        el.overlay.classList.add("hidden");
+      }
+    });
+
+    el.soundBtn.addEventListener("click", () => {
+      soundEnabled = !soundEnabled;
+      el.soundBtn.textContent = soundEnabled ? "🔊 Звук" : "🔇 Тихо";
+    });
+
+    el.sendBtn.addEventListener("click", () => {
+      const payload = JSON.stringify({
+        action: "game_score",
+        score,
+        best: bestScore,
+        wave,
+        kills
+      });
       if (tg) {
-        tg.sendData(JSON.stringify({ action: "game_score", score }));
+        tg.sendData(payload);
       } else {
-        alert(`Счёт ${score} (вне Telegram sendData не работает)`);
+        alert(payload);
       }
     });
 
