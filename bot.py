@@ -36,6 +36,9 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "starships.db"
 BACKUP_DIR = DATA_DIR / "backups"
 
+BACKUP_KEEP = max(1, int(os.environ.get("BACKUP_KEEP", "7")))
+AUTO_BACKUP_HOURS = max(0, int(os.environ.get("AUTO_BACKUP_HOURS", "6")))
+
 ADMIN_IDS = {
     part.strip()
     for part in os.environ.get("ADMIN_IDS", "").split(",")
@@ -49,6 +52,10 @@ DAILY_MAX_REWARD = 140
 WEBAPP_COOLDOWN_SEC = 12
 _last_webapp_ts: dict[str, float] = {}
 
+PROMO_WINDOW_SEC = 60
+PROMO_MAX_ATTEMPTS = 5
+_promo_attempts: dict[str, list[float]] = {}
+
 ALLOWED_MODES = {"normal", "turbo", "boss_rush"}
 MODE_LABELS = {
     "normal": "Обычный",
@@ -58,12 +65,49 @@ MODE_LABELS = {
 ALLOWED_SKINS = {"neon", "phoenix", "stealth"}
 
 DONATE_PACKS = {
-    "vip_pack_25": {"stars": 25, "credits": 150, "label": "VIP-пак пилота"},
-    "vip_pack_75": {"stars": 75, "credits": 500, "label": "Эскадрилья"},
+    "vip_pack_25": {
+        "stars": 25,
+        "credits": 150,
+        "title": None,
+        "label": "VIP-пак пилота",
+    },
+    "vip_pack_75": {
+        "stars": 75,
+        "credits": 500,
+        "title": "Vanguard",
+        "label": "Эскадрилья + титул Vanguard",
+    },
+    "title_ace": {
+        "stars": 50,
+        "credits": 250,
+        "title": "Ace",
+        "label": "Титул Ace + 250 🪙",
+    },
+    "title_nova": {
+        "stars": 120,
+        "credits": 700,
+        "title": "Nova",
+        "label": "Титул Nova + 700 🪙",
+    },
 }
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
+
+
+def is_admin(uid: str) -> bool:
+    return bool(ADMIN_IDS and uid in ADMIN_IDS)
+
+
+def current_season_key(now: datetime | None = None) -> str:
+    dt = now or datetime.now(timezone.utc)
+    year, week, _ = dt.isocalendar()
+    return f"{year}-W{week:02d}"
+
+
+def previous_season_key(now: datetime | None = None) -> str:
+    dt = (now or datetime.now(timezone.utc)) - timedelta(days=7)
+    return current_season_key(dt)
 
 
 def get_conn() -> sqlite3.Connection:
@@ -87,6 +131,7 @@ def init_db() -> None:
                 credits INTEGER NOT NULL DEFAULT 0,
                 achievements INTEGER NOT NULL DEFAULT 0,
                 skin TEXT NOT NULL DEFAULT 'neon',
+                title TEXT,
                 vip_stars INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
             );
@@ -98,6 +143,48 @@ def init_db() -> None:
                 max_wave INTEGER NOT NULL DEFAULT 1,
                 runs INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (user_id, mode)
+            );
+
+            CREATE TABLE IF NOT EXISTS season_records (
+                season TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                best_score INTEGER NOT NULL DEFAULT 0,
+                max_wave INTEGER NOT NULL DEFAULT 1,
+                runs INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (season, user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS season_winners (
+                season TEXT NOT NULL,
+                place INTEGER NOT NULL,
+                user_id TEXT NOT NULL,
+                best_score INTEGER NOT NULL,
+                closed_at TEXT NOT NULL,
+                PRIMARY KEY (season, place)
+            );
+
+            CREATE TABLE IF NOT EXISTS duels (
+                challenger_id TEXT NOT NULL,
+                rival_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                beaten_notified INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (challenger_id, rival_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS promo_codes (
+                code TEXT PRIMARY KEY,
+                credits INTEGER NOT NULL,
+                title TEXT,
+                max_uses INTEGER NOT NULL DEFAULT 1,
+                uses_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS promo_claims (
+                code TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                claimed_at TEXT NOT NULL,
+                PRIMARY KEY (code, user_id)
             );
 
             CREATE TABLE IF NOT EXISTS daily_claims (
@@ -116,8 +203,25 @@ def init_db() -> None:
             );
             """
         )
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(players);").fetchall()}
+        if "title" not in cols:
+            conn.execute("ALTER TABLE players ADD COLUMN title TEXT;")
         check = conn.execute("PRAGMA integrity_check;").fetchone()
         log.info("SQLite integrity_check: %s", check[0] if check else "unknown")
+
+
+def rotate_backups() -> None:
+    if not BACKUP_DIR.exists():
+        return
+    files = sorted(BACKUP_DIR.glob("starships_*.db"))
+    if len(files) <= BACKUP_KEEP:
+        return
+    for old_file in files[:-BACKUP_KEEP]:
+        try:
+            old_file.unlink()
+            log.info("Removed old backup: %s", old_file.name)
+        except OSError as exc:
+            log.warning("Failed to remove old backup %s: %s", old_file.name, exc)
 
 
 def create_db_backup() -> Path:
@@ -126,7 +230,21 @@ def create_db_backup() -> Path:
     dst_path = BACKUP_DIR / f"starships_{stamp}.db"
     with get_conn() as src, sqlite3.connect(dst_path) as dst:
         src.backup(dst)
+    rotate_backups()
     return dst_path
+
+
+async def auto_backup_loop() -> None:
+    if AUTO_BACKUP_HOURS <= 0:
+        return
+    interval = AUTO_BACKUP_HOURS * 3600
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            path = create_db_backup()
+            log.info("Auto-backup created: %s", path.name)
+        except Exception as exc:
+            log.error("Auto-backup failed: %s", exc)
 
 
 def main_keyboard() -> ReplyKeyboardMarkup:
@@ -156,17 +274,33 @@ def mode_top_keyboard(active_mode: str = "normal") -> InlineKeyboardMarkup:
 
 
 def donate_keyboard() -> InlineKeyboardMarkup:
-    rows = []
-    for key, pack in DONATE_PACKS.items():
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    text=f"⭐ {pack['stars']} — {pack['label']} (+{pack['credits']} 🪙)",
-                    callback_data=f"buy:{key}",
-                )
-            ]
-        )
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=f"⭐ {pack['stars']} — {pack['label']}",
+                callback_data=f"buy:{key}",
+            )
+        ]
+        for key, pack in DONATE_PACKS.items()
+    ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def share_duel_keyboard(duel_link: str, share_text: str) -> InlineKeyboardMarkup | None:
+    if not duel_link:
+        return None
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="⚔️ Поделиться вызовом", switch_inline_query=share_text)],
+            [InlineKeyboardButton(text="🔗 Ссылка дуэли", url=duel_link)],
+        ]
+    )
+
+
+def format_pilot_name(row: sqlite3.Row) -> str:
+    title = f"[{row['title']}] " if row["title"] else ""
+    vip = " ⭐" if int(row["vip_stars"]) > 0 else ""
+    return f"{title}{row['name']}{vip}"
 
 
 def render_mode_top(mode: str) -> str:
@@ -174,7 +308,7 @@ def render_mode_top(mode: str) -> str:
     with get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT p.name, p.vip_stars, m.best_score, m.max_wave, m.runs
+            SELECT p.name, p.title, p.vip_stars, m.best_score, m.max_wave, m.runs
             FROM mode_records m
             JOIN players p ON p.user_id = m.user_id
             WHERE m.mode = ? AND m.best_score > 0
@@ -190,9 +324,8 @@ def render_mode_top(mode: str) -> str:
 
     lines = [f"🏁 **Топ ({title}):**"]
     for idx, r in enumerate(rows, start=1):
-        vip = " ⭐" if int(r["vip_stars"]) > 0 else ""
         lines.append(
-            f"{idx}. {r['name']}{vip} — **{int(r['best_score'])}** "
+            f"{idx}. {format_pilot_name(r)} — **{int(r['best_score'])}** "
             f"(волна {int(r['max_wave'])}, {int(r['runs'])} выл.)"
         )
     return "\n".join(lines)
@@ -213,12 +346,13 @@ def ensure_player(conn: sqlite3.Connection, uid: str, name: str, now_iso: str) -
 
 async def send_donate_invoice(chat_id: int, pack_key: str) -> None:
     pack = DONATE_PACKS.get(pack_key) or DONATE_PACKS["vip_pack_25"]
+    title_note = f" Титул: {pack['title']}." if pack.get("title") else ""
     await bot.send_invoice(
         chat_id=chat_id,
         title=f"Starships Arcade — {pack['label']}",
         description=(
             f"Добровольный донат в Telegram Stars. "
-            f"Даёт VIP-статус и +{pack['credits']} бонусных кредитов."
+            f"Даёт VIP-статус и +{pack['credits']} бонусных кредитов.{title_note}"
         ),
         payload=pack_key,
         currency="XTR",
@@ -230,27 +364,40 @@ async def send_donate_invoice(chat_id: int, pack_key: str) -> None:
 async def cmd_start(message: Message):
     parts = (message.text or "").split(maxsplit=1)
     arg = parts[1].strip() if len(parts) > 1 else ""
+    now_iso = datetime.now(timezone.utc).isoformat()
 
     if arg.startswith("duel_") and message.from_user:
-        target_uid = arg.removeprefix("duel_").strip()
+        rival_id = arg.removeprefix("duel_").strip()
         uid = str(message.from_user.id)
+        name = (message.from_user.full_name or "Пилот")[:32]
         with get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            ensure_player(conn, uid, name, now_iso)
             rival = conn.execute(
-                "SELECT name, best, wave FROM players WHERE user_id = ?",
-                (target_uid,),
+                "SELECT name, title, vip_stars, best, wave FROM players WHERE user_id = ?",
+                (rival_id,),
             ).fetchone()
             me_row = conn.execute(
                 "SELECT best FROM players WHERE user_id = ?",
                 (uid,),
             ).fetchone()
+            if rival and rival_id != uid:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO duels (challenger_id, rival_id, created_at, beaten_notified)
+                    VALUES (?, ?, ?, 0)
+                    """,
+                    (uid, rival_id, now_iso),
+                )
+            conn.commit()
 
-        if rival and target_uid != uid:
+        if rival and rival_id != uid:
             my_best = int(me_row["best"]) if me_row else 0
             diff = max(0, int(rival["best"]) - my_best + 1)
-            log.info("Duel invite opened: challenger=%s rival=%s", uid, target_uid)
+            log.info("Duel invite opened: challenger=%s rival=%s", uid, rival_id)
             await message.answer(
                 f"⚔️ **Вызов принят!**\n"
-                f"Соперник: **{rival['name']}** — **{int(rival['best'])}** (волна {int(rival['wave'])})\n"
+                f"Соперник: **{format_pilot_name(rival)}** — **{int(rival['best'])}** (волна {int(rival['wave'])})\n"
                 f"Твой рекорд: **{my_best}** · Нужно обойти на: **{diff}**",
                 parse_mode="Markdown",
                 reply_markup=main_keyboard(),
@@ -267,6 +414,113 @@ async def cmd_start(message: Message):
 
     await message.answer(
         f"Бот готов к вылету. Выбирай режим в ангаре, бей рекорды и забирай бонусы:{extra}",
+        parse_mode="Markdown",
+        reply_markup=main_keyboard(),
+    )
+
+
+@dp.message(Command("season"))
+async def cmd_season(message: Message):
+    season = current_season_key()
+    uid = str(message.from_user.id) if message.from_user else ""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT s.user_id, p.name, p.title, p.vip_stars, s.best_score, s.max_wave, s.runs
+            FROM season_records s
+            JOIN players p ON p.user_id = s.user_id
+            WHERE s.season = ? AND s.best_score > 0
+            ORDER BY s.best_score DESC, s.max_wave DESC
+            LIMIT 10
+            """,
+            (season,),
+        ).fetchall()
+        my_row = (
+            conn.execute(
+                "SELECT best_score, max_wave, runs FROM season_records WHERE season = ? AND user_id = ?",
+                (season, uid),
+            ).fetchone()
+            if uid
+            else None
+        )
+        prev_season = previous_season_key()
+        winners = conn.execute(
+            """
+            SELECT w.place, p.name, p.title, p.vip_stars, w.best_score
+            FROM season_winners w
+            JOIN players p ON p.user_id = w.user_id
+            WHERE w.season = ?
+            ORDER BY w.place ASC
+            """,
+            (prev_season,),
+        ).fetchall()
+
+    lines = [f"📅 **Сезонный топ ({season}):**"]
+    if not rows:
+        lines.append("Пока нет заездов. Открывай ангар и бери #1!")
+    else:
+        for idx, r in enumerate(rows, start=1):
+            medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(idx, f"{idx}.")
+            lines.append(
+                f"{medal} {format_pilot_name(r)} — **{int(r['best_score'])}** "
+                f"(волна {int(r['max_wave'])}, {int(r['runs'])} выл.)"
+            )
+    if my_row:
+        lines.append(
+            f"\nТвой результат в сезоне: **{int(my_row['best_score'])}** "
+            f"(волна {int(my_row['max_wave'])}, {int(my_row['runs'])} выл.)"
+        )
+    if winners:
+        lines.append(f"\n🏅 **Победители {prev_season}:**")
+        for w in winners:
+            medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(int(w["place"]), f"{w['place']}.")
+            lines.append(f"{medal} {format_pilot_name(w)} — **{int(w['best_score'])}**")
+
+    await message.answer("\n".join(lines), parse_mode="Markdown", reply_markup=main_keyboard())
+
+
+@dp.message(Command("season_close"))
+async def cmd_season_close(message: Message):
+    uid = str(message.from_user.id) if message.from_user else ""
+    if not is_admin(uid):
+        await message.answer("Команда доступна только администраторам.", reply_markup=main_keyboard())
+        return
+
+    target_season = previous_season_key()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE;")
+        top3 = conn.execute(
+            """
+            SELECT user_id, best_score
+            FROM season_records
+            WHERE season = ? AND best_score > 0
+            ORDER BY best_score DESC, max_wave DESC
+            LIMIT 3
+            """,
+            (target_season,),
+        ).fetchall()
+        if not top3:
+            conn.commit()
+            await message.answer(f"В сезоне `{target_season}` нет записей для закрытия.", parse_mode="Markdown")
+            return
+
+        for idx, row in enumerate(top3, start=1):
+            conn.execute(
+                """
+                INSERT INTO season_winners (season, place, user_id, best_score, closed_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(season, place) DO UPDATE SET
+                    user_id = excluded.user_id,
+                    best_score = excluded.best_score,
+                    closed_at = excluded.closed_at
+                """,
+                (target_season, idx, row["user_id"], int(row["best_score"]), now_iso),
+            )
+        conn.commit()
+
+    await message.answer(
+        f"✅ Сезон `{target_season}` зафиксирован (топ-{len(top3)}).",
         parse_mode="Markdown",
         reply_markup=main_keyboard(),
     )
@@ -302,7 +556,7 @@ async def cmd_top(message: Message):
     with get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT user_id, name, best, wave, achievements, vip_stars
+            SELECT user_id, name, title, best, wave, achievements, vip_stars
             FROM players
             WHERE best > 0
             ORDER BY best DESC, wave DESC
@@ -316,9 +570,8 @@ async def cmd_top(message: Message):
 
     lines = ["🏆 **Топ пилотов Starships:**"]
     for idx, row in enumerate(rows, start=1):
-        vip = " ⭐" if int(row["vip_stars"]) > 0 else ""
         lines.append(
-            f"{idx}. {row['name']}{vip} — **{int(row['best'])}** "
+            f"{idx}. {format_pilot_name(row)} — **{int(row['best'])}** "
             f"(волна {int(row['wave'])}, 🏅 {int(row['achievements'])})"
         )
     await message.answer("\n".join(lines), parse_mode="Markdown", reply_markup=main_keyboard())
@@ -328,6 +581,7 @@ async def cmd_top(message: Message):
 @dp.message(F.text == "🛸 Профиль")
 async def cmd_stats(message: Message):
     uid = str(message.from_user.id) if message.from_user else "unknown"
+    season = current_season_key()
     with get_conn() as conn:
         player = conn.execute("SELECT * FROM players WHERE user_id = ?", (uid,)).fetchone()
         if not player:
@@ -355,9 +609,15 @@ async def cmd_stats(message: Message):
             "SELECT mode, best_score, runs FROM mode_records WHERE user_id = ? ORDER BY best_score DESC",
             (uid,),
         ).fetchall()
+        season_row = conn.execute(
+            "SELECT best_score FROM season_records WHERE season = ? AND user_id = ?",
+            (season, uid),
+        ).fetchone()
 
     vip_stars = int(player["vip_stars"])
     vip_line = f"\n• Статус: **VIP-спонсор ({vip_stars} ⭐)**" if vip_stars > 0 else ""
+    title_line = f"\n• Титул: **{player['title']}**" if player["title"] else ""
+    season_line = f"\n• Сезон ({season}): **{int(season_row['best_score'])}**" if season_row else ""
 
     mode_lines = ""
     if mode_rows:
@@ -368,14 +628,187 @@ async def cmd_stats(message: Message):
         mode_lines = "\n• Режимы: " + " · ".join(parts)
 
     await message.answer(
-        f"🛸 **Профиль: {player['name']}**{vip_line}\n"
+        f"🛸 **Профиль: {player['name']}**{title_line}{vip_line}\n"
         f"• Место в топе: **#{rank} из {total_players}**{gap_line}\n"
-        f"• Рекорд: **{int(player['best'])}**\n"
+        f"• Рекорд: **{int(player['best'])}**{season_line}\n"
         f"• Макс. волна: **{int(player['wave'])}**\n"
         f"• Всего сбито: **{int(player['kills'])}**\n"
         f"• Кредиты: **{int(player['credits'])}**\n"
         f"• Ачивок: **{int(player['achievements'])}**\n"
         f"• Скин: `{player['skin']}`{mode_lines}",
+        parse_mode="Markdown",
+        reply_markup=main_keyboard(),
+    )
+
+
+@dp.message(Command("user"))
+async def cmd_user(message: Message):
+    uid = str(message.from_user.id) if message.from_user else ""
+    if not is_admin(uid):
+        await message.answer("Команда доступна только администраторам.", reply_markup=main_keyboard())
+        return
+
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer("Использование: `/user <telegram_id>`", parse_mode="Markdown")
+        return
+
+    target_id = parts[1].strip()
+    with get_conn() as conn:
+        p = conn.execute("SELECT * FROM players WHERE user_id = ?", (target_id,)).fetchone()
+        pays = conn.execute(
+            "SELECT payload, stars, credits_granted, created_at FROM payments WHERE user_id = ? ORDER BY created_at DESC LIMIT 3",
+            (target_id,),
+        ).fetchall()
+
+    if not p:
+        await message.answer("Игрок не найден.")
+        return
+
+    pay_lines = "\n".join(
+        f"  - {r['payload']}: {int(r['stars'])}⭐ (+{int(r['credits_granted'])}🪙) {r['created_at'][:10]}"
+        for r in pays
+    ) or "  - нет"
+
+    await message.answer(
+        f"🔎 **Игрок `{target_id}`**\n"
+        f"• Имя: {format_pilot_name(p)}\n"
+        f"• Рекорд: {int(p['best'])} · Волна: {int(p['wave'])} · Сбито: {int(p['kills'])}\n"
+        f"• Кредиты: {int(p['credits'])} · VIP: {int(p['vip_stars'])}⭐ · Скин: `{p['skin']}`\n"
+        f"• Покупки:\n{pay_lines}",
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(Command("health"))
+async def cmd_health(message: Message):
+    uid = str(message.from_user.id) if message.from_user else ""
+    if not is_admin(uid):
+        await message.answer("Команда доступна только администраторам.", reply_markup=main_keyboard())
+        return
+
+    db_size_kb = DB_PATH.stat().st_size / 1024 if DB_PATH.exists() else 0.0
+    backups = sorted(BACKUP_DIR.glob("starships_*.db")) if BACKUP_DIR.exists() else []
+    last_backup = backups[-1].name if backups else "нет"
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+
+    with get_conn() as conn:
+        players_cnt = conn.execute("SELECT COUNT(*) AS c FROM players").fetchone()["c"]
+        pay_row = conn.execute(
+            "SELECT COUNT(*) AS c, COALESCE(SUM(stars), 0) AS s FROM payments WHERE created_at >= ?",
+            (cutoff,),
+        ).fetchone()
+
+    await message.answer(
+        f"🩺 **Health Check**\n"
+        f"• БД: `{DB_PATH.name}` ({db_size_kb:.1f} KB)\n"
+        f"• Бэкапов: **{len(backups)}/{BACKUP_KEEP}** (последний: `{last_backup}`)\n"
+        f"• Игроков: **{players_cnt}**\n"
+        f"• Оплат за 24ч: **{pay_row['c']}** ({pay_row['s']} ⭐)",
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(Command("promo_create"))
+async def cmd_promo_create(message: Message):
+    uid = str(message.from_user.id) if message.from_user else ""
+    if not is_admin(uid):
+        await message.answer("Команда доступна только администраторам.", reply_markup=main_keyboard())
+        return
+
+    parts = (message.text or "").split()
+    if len(parts) < 3:
+        await message.answer("Использование: `/promo_create <КОД> <КРЕДИТЫ> [ЛИМИТ]`", parse_mode="Markdown")
+        return
+
+    code = parts[1].strip().upper()[:24]
+    credits = max(1, min(100_000, int(parts[2])))
+    max_uses = max(1, min(10_000, int(parts[3]))) if len(parts) >= 4 else 1
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO promo_codes (code, credits, title, max_uses, uses_count, created_at)
+            VALUES (?, ?, NULL, ?, 0, ?)
+            ON CONFLICT(code) DO UPDATE SET
+                credits = excluded.credits,
+                max_uses = excluded.max_uses
+            """,
+            (code, credits, max_uses, now_iso),
+        )
+        conn.commit()
+
+    await message.answer(f"✅ Промокод `{code}` готов: **+{credits} 🪙**, лимит **{max_uses}**.", parse_mode="Markdown")
+
+
+@dp.message(Command("redeem"))
+async def cmd_redeem(message: Message):
+    uid = str(message.from_user.id) if message.from_user else "unknown"
+    name = (message.from_user.full_name or "Пилот")[:32] if message.from_user else "Пилот"
+
+    now_ts = time.monotonic()
+    attempts = [t for t in _promo_attempts.get(uid, []) if now_ts - t < PROMO_WINDOW_SEC]
+    if len(attempts) >= PROMO_MAX_ATTEMPTS:
+        await message.answer("Слишком много попыток ввода промокода. Подожди минуту.")
+        return
+    attempts.append(now_ts)
+    _promo_attempts[uid] = attempts
+
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer("Использование: `/redeem <КОД>`", parse_mode="Markdown")
+        return
+
+    code = parts[1].strip().upper()[:24]
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE;")
+        promo = conn.execute("SELECT * FROM promo_codes WHERE code = ?", (code,)).fetchone()
+        if not promo:
+            conn.commit()
+            await message.answer("Промокод не найден.")
+            return
+
+        already = conn.execute(
+            "SELECT 1 FROM promo_claims WHERE code = ? AND user_id = ?",
+            (code, uid),
+        ).fetchone()
+        if already:
+            conn.commit()
+            await message.answer("Ты уже активировал этот промокод.")
+            return
+
+        if int(promo["uses_count"]) >= int(promo["max_uses"]):
+            conn.commit()
+            await message.answer("Лимит активаций этого промокода исчерпан.")
+            return
+
+        ensure_player(conn, uid, name, now_iso)
+        conn.execute(
+            "INSERT INTO promo_claims (code, user_id, claimed_at) VALUES (?, ?, ?)",
+            (code, uid, now_iso),
+        )
+        conn.execute(
+            "UPDATE promo_codes SET uses_count = uses_count + 1 WHERE code = ?",
+            (code,),
+        )
+        if promo["title"]:
+            conn.execute(
+                "UPDATE players SET credits = credits + ?, title = ?, updated_at = ? WHERE user_id = ?",
+                (int(promo["credits"]), promo["title"], now_iso, uid),
+            )
+        else:
+            conn.execute(
+                "UPDATE players SET credits = credits + ?, updated_at = ? WHERE user_id = ?",
+                (int(promo["credits"]), now_iso, uid),
+            )
+        balance = conn.execute("SELECT credits FROM players WHERE user_id = ?", (uid,)).fetchone()["credits"]
+        conn.commit()
+
+    await message.answer(
+        f"🎟️ Промокод `{code}` активирован! **+{int(promo['credits'])} 🪙**, баланс: **{int(balance)}**.",
         parse_mode="Markdown",
         reply_markup=main_keyboard(),
     )
@@ -412,7 +845,7 @@ async def cmd_purchases(message: Message):
 @dp.message(Command("backup"))
 async def cmd_backup(message: Message):
     uid = str(message.from_user.id) if message.from_user else ""
-    if not ADMIN_IDS or uid not in ADMIN_IDS:
+    if not is_admin(uid):
         await message.answer("Команда доступна только администраторам.", reply_markup=main_keyboard())
         return
 
@@ -420,7 +853,7 @@ async def cmd_backup(message: Message):
     data = backup_path.read_bytes()
     await message.answer_document(
         BufferedInputFile(data, filename=backup_path.name),
-        caption=f"✅ Бэкап SQLite готов ({len(data)} байт).",
+        caption=f"✅ Бэкап SQLite готов ({len(data)} байт, хранится до {BACKUP_KEEP}).",
     )
 
 
@@ -428,7 +861,7 @@ async def cmd_backup(message: Message):
 @dp.message(F.text == "🎁 Бонус")
 async def cmd_bonus(message: Message):
     uid = str(message.from_user.id) if message.from_user else "unknown"
-    name = (message.from_user.full_name if message.from_user else "Пилот")[:32]
+    name = (message.from_user.full_name or "Пилот")[:32] if message.from_user else "Пилот"
     now = datetime.now(timezone.utc)
     today = now.strftime("%Y-%m-%d")
     yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -483,7 +916,7 @@ async def cmd_bonus(message: Message):
 @dp.message(F.text == "⭐ Поддержать")
 async def cmd_donate(message: Message):
     await message.answer(
-        "⭐ **Выбери пакет поддержки в Telegram Stars:**",
+        "⭐ **Выбери пакет поддержки или титул в Telegram Stars:**",
         parse_mode="Markdown",
         reply_markup=donate_keyboard(),
     )
@@ -519,12 +952,13 @@ async def on_successful_payment(message: Message):
         return
 
     uid = str(message.from_user.id) if message.from_user else "unknown"
-    name = (message.from_user.full_name if message.from_user else "Пилот")[:32]
+    name = (message.from_user.full_name or "Пилот")[:32] if message.from_user else "Пилот"
     charge_id = payment.telegram_payment_charge_id
     payload = payment.invoice_payload
     stars_paid = int(payment.total_amount)
-    pack = DONATE_PACKS.get(payload, {"credits": stars_paid * 6})
+    pack = DONATE_PACKS.get(payload, {"credits": stars_paid * 6, "title": None})
     credits_granted = int(pack["credits"])
+    granted_title = pack.get("title")
     now_iso = datetime.now(timezone.utc).isoformat()
 
     with get_conn() as conn:
@@ -543,22 +977,36 @@ async def on_successful_payment(message: Message):
             (charge_id, uid, payload, stars_paid, credits_granted, now_iso),
         )
         ensure_player(conn, uid, name, now_iso)
-        conn.execute(
-            """
-            UPDATE players
-            SET vip_stars = vip_stars + ?,
-                credits = credits + ?,
-                updated_at = ?
-            WHERE user_id = ?
-            """,
-            (stars_paid, credits_granted, now_iso, uid),
-        )
+        if granted_title:
+            conn.execute(
+                """
+                UPDATE players
+                SET vip_stars = vip_stars + ?,
+                    credits = credits + ?,
+                    title = ?,
+                    updated_at = ?
+                WHERE user_id = ?
+                """,
+                (stars_paid, credits_granted, granted_title, now_iso, uid),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE players
+                SET vip_stars = vip_stars + ?,
+                    credits = credits + ?,
+                    updated_at = ?
+                WHERE user_id = ?
+                """,
+                (stars_paid, credits_granted, now_iso, uid),
+            )
         balance = conn.execute("SELECT credits FROM players WHERE user_id = ?", (uid,)).fetchone()["credits"]
         conn.commit()
 
+    title_msg = f" Открыт титул **{granted_title}**!" if granted_title else ""
     log.info("Stars payment recorded: uid=%s stars=%s charge_id=%s", uid, stars_paid, charge_id)
     await message.answer(
-        f"⭐ Спасибо за поддержку! Начислено **+{credits_granted} кредитов**, VIP обновлён.\n"
+        f"⭐ Спасибо за поддержку! Начислено **+{credits_granted} кредитов**, VIP обновлён.{title_msg}\n"
         f"Баланс: **{int(balance)}**.",
         parse_mode="Markdown",
         reply_markup=main_keyboard(),
@@ -569,7 +1017,7 @@ async def on_successful_payment(message: Message):
 async def handle_web_app_data(message: Message):
     user = message.from_user
     uid = str(user.id) if user else "unknown"
-    name = (user.full_name if user else "Пилот")[:32]
+    name = (user.full_name or "Пилот")[:32] if user else "Пилот"
 
     now_ts = time.monotonic()
     prev_ts = _last_webapp_ts.get(uid, 0.0)
@@ -606,14 +1054,18 @@ async def handle_web_app_data(message: Message):
     if score > 250_000 and kills < 20:
         log.warning("Suspicious web_app_data uid=%s mode=%s score=%s kills=%s wave=%s", uid, mode, score, kills, wave)
 
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    season = current_season_key(now)
+    notify_rivals: list[tuple[str, str, int]] = []
 
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE;")
         ensure_player(conn, uid, name, now_iso)
         prev = conn.execute("SELECT * FROM players WHERE user_id = ?", (uid,)).fetchone()
 
-        best = max(int(prev["best"]), score)
+        old_best = int(prev["best"])
+        best = max(old_best, score)
         max_wave = max(int(prev["wave"]), wave)
         total_kills = int(prev["kills"]) + kills
         max_credits = max(int(prev["credits"]), credits)
@@ -646,6 +1098,35 @@ async def handle_web_app_data(message: Message):
             (uid, mode, score, wave),
         )
 
+        conn.execute(
+            """
+            INSERT INTO season_records (season, user_id, best_score, max_wave, runs)
+            VALUES (?, ?, ?, ?, 1)
+            ON CONFLICT(season, user_id) DO UPDATE SET
+                best_score = MAX(season_records.best_score, excluded.best_score),
+                max_wave = MAX(season_records.max_wave, excluded.max_wave),
+                runs = season_records.runs + 1
+            """,
+            (season, uid, score, wave),
+        )
+
+        if best > old_best:
+            open_duels = conn.execute(
+                """
+                SELECT d.rival_id, p.best
+                FROM duels d
+                JOIN players p ON p.user_id = d.rival_id
+                WHERE d.challenger_id = ? AND d.beaten_notified = 0 AND ? > p.best
+                """,
+                (uid, best),
+            ).fetchall()
+            for d_row in open_duels:
+                notify_rivals.append((d_row["rival_id"], name, best))
+                conn.execute(
+                    "UPDATE duels SET beaten_notified = 1 WHERE challenger_id = ? AND rival_id = ?",
+                    (uid, d_row["rival_id"]),
+                )
+
         mode_row = conn.execute(
             "SELECT best_score FROM mode_records WHERE user_id = ? AND mode = ?",
             (uid, mode),
@@ -659,9 +1140,23 @@ async def handle_web_app_data(message: Message):
         rank = ranked_ids.index(uid) + 1 if uid in ranked_ids else len(ranked_ids)
         conn.commit()
 
+    for rival_id, challenger_name, new_best in notify_rivals:
+        try:
+            await bot.send_message(
+                int(rival_id),
+                f"⚔️ **Реванш!** Пилот **{challenger_name}** побил твой рекорд в дуэли — теперь у него **{new_best}**.",
+                parse_mode="Markdown",
+            )
+        except Exception:
+            pass
+
+    me = await bot.get_me()
+    duel_link = f"https://t.me/{me.username}?start=duel_{uid}" if me.username else ""
+    share_text = f"Я выбил {score} в Starships Arcade ({MODE_LABELS.get(mode, mode)}). Попробуешь обойти? {duel_link}"
+
     mode_label = MODE_LABELS.get(mode, mode)
     await message.answer(
-        f"Результат сохранён! (Топ: **#{rank}**, режим: **{mode_label}**)\n"
+        f"Результат сохранён! (Топ: **#{rank}**, сезон `{season}`, режим: **{mode_label}**)\n"
         f"• Счёт: **{score}** (лучший в режиме: **{mode_best}**)\n"
         f"• Общий рекорд: **{best}**\n"
         f"• Волна: **{wave}**\n"
@@ -670,13 +1165,18 @@ async def handle_web_app_data(message: Message):
         f"• Ачивок: **{max_achievements}**\n"
         f"• Скин: `{skin}`",
         parse_mode="Markdown",
-        reply_markup=main_keyboard(),
+        reply_markup=share_duel_keyboard(duel_link, share_text) or main_keyboard(),
     )
 
 
 async def main():
     init_db()
-    await dp.start_polling(bot)
+    backup_task = asyncio.create_task(auto_backup_loop())
+    try:
+        await dp.start_polling(bot)
+    finally:
+        backup_task.cancel()
+        await asyncio.gather(backup_task, return_exceptions=True)
 
 
 if __name__ == "__main__":
