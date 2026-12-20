@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -9,6 +10,7 @@ import time
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
+    BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -20,12 +22,25 @@ from aiogram.types import (
     WebAppInfo,
 )
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+)
+log = logging.getLogger("starships_bot")
+
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 GAME_URL = os.environ.get("GAME_URL", "https://4p92r5mfpt-web.github.io/starships-bot/")
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "."))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "starships.db"
+BACKUP_DIR = DATA_DIR / "backups"
+
+ADMIN_IDS = {
+    part.strip()
+    for part in os.environ.get("ADMIN_IDS", "").split(",")
+    if part.strip().isdigit()
+}
 
 DAILY_BASE_REWARD = 50
 DAILY_STREAK_STEP = 15
@@ -101,6 +116,17 @@ def init_db() -> None:
             );
             """
         )
+        check = conn.execute("PRAGMA integrity_check;").fetchone()
+        log.info("SQLite integrity_check: %s", check[0] if check else "unknown")
+
+
+def create_db_backup() -> Path:
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    dst_path = BACKUP_DIR / f"starships_{stamp}.db"
+    with get_conn() as src, sqlite3.connect(dst_path) as dst:
+        src.backup(dst)
+    return dst_path
 
 
 def main_keyboard() -> ReplyKeyboardMarkup:
@@ -119,13 +145,28 @@ def main_keyboard() -> ReplyKeyboardMarkup:
 
 
 def mode_top_keyboard(active_mode: str = "normal") -> InlineKeyboardMarkup:
-    buttons = []
-    for mode_key, label in MODE_LABELS.items():
-        mark = "• " if mode_key == active_mode else ""
-        buttons.append(
-            InlineKeyboardButton(text=f"{mark}{label}", callback_data=f"mtop:{mode_key}")
+    buttons = [
+        InlineKeyboardButton(
+            text=f"{'• ' if k == active_mode else ''}{label}",
+            callback_data=f"mtop:{k}",
         )
+        for k, label in MODE_LABELS.items()
+    ]
     return InlineKeyboardMarkup(inline_keyboard=[buttons])
+
+
+def donate_keyboard() -> InlineKeyboardMarkup:
+    rows = []
+    for key, pack in DONATE_PACKS.items():
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"⭐ {pack['stars']} — {pack['label']} (+{pack['credits']} 🪙)",
+                    callback_data=f"buy:{key}",
+                )
+            ]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def render_mode_top(mode: str) -> str:
@@ -170,6 +211,21 @@ def ensure_player(conn: sqlite3.Connection, uid: str, name: str, now_iso: str) -
     )
 
 
+async def send_donate_invoice(chat_id: int, pack_key: str) -> None:
+    pack = DONATE_PACKS.get(pack_key) or DONATE_PACKS["vip_pack_25"]
+    await bot.send_invoice(
+        chat_id=chat_id,
+        title=f"Starships Arcade — {pack['label']}",
+        description=(
+            f"Добровольный донат в Telegram Stars. "
+            f"Даёт VIP-статус и +{pack['credits']} бонусных кредитов."
+        ),
+        payload=pack_key,
+        currency="XTR",
+        prices=[LabeledPrice(label=pack["label"], amount=int(pack["stars"]))],
+    )
+
+
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
     parts = (message.text or "").split(maxsplit=1)
@@ -177,16 +233,25 @@ async def cmd_start(message: Message):
 
     if arg.startswith("duel_") and message.from_user:
         target_uid = arg.removeprefix("duel_").strip()
+        uid = str(message.from_user.id)
         with get_conn() as conn:
             rival = conn.execute(
                 "SELECT name, best, wave FROM players WHERE user_id = ?",
                 (target_uid,),
             ).fetchone()
-        if rival and target_uid != str(message.from_user.id):
+            me_row = conn.execute(
+                "SELECT best FROM players WHERE user_id = ?",
+                (uid,),
+            ).fetchone()
+
+        if rival and target_uid != uid:
+            my_best = int(me_row["best"]) if me_row else 0
+            diff = max(0, int(rival["best"]) - my_best + 1)
+            log.info("Duel invite opened: challenger=%s rival=%s", uid, target_uid)
             await message.answer(
                 f"⚔️ **Вызов принят!**\n"
-                f"Пилот **{rival['name']}** держит рекорд **{int(rival['best'])}** "
-                f"(волна {int(rival['wave'])}). Сможешь перебить?",
+                f"Соперник: **{rival['name']}** — **{int(rival['best'])}** (волна {int(rival['wave'])})\n"
+                f"Твой рекорд: **{my_best}** · Нужно обойти на: **{diff}**",
                 parse_mode="Markdown",
                 reply_markup=main_keyboard(),
             )
@@ -316,6 +381,49 @@ async def cmd_stats(message: Message):
     )
 
 
+@dp.message(Command("purchases"))
+async def cmd_purchases(message: Message):
+    uid = str(message.from_user.id) if message.from_user else "unknown"
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT payload, stars, credits_granted, created_at
+            FROM payments
+            WHERE user_id = ?
+            ORDER BY created_at DESC
+            LIMIT 5
+            """,
+            (uid,),
+        ).fetchall()
+
+    if not rows:
+        await message.answer("История покупок Stars пока пуста.", reply_markup=main_keyboard())
+        return
+
+    lines = ["🧾 **Последние покупки Stars:**"]
+    for r in rows:
+        pack = DONATE_PACKS.get(r["payload"], {}).get("label", r["payload"])
+        lines.append(
+            f"• {pack} — **{int(r['stars'])} ⭐** (+{int(r['credits_granted'])} 🪙) · `{r['created_at'][:10]}`"
+        )
+    await message.answer("\n".join(lines), parse_mode="Markdown", reply_markup=main_keyboard())
+
+
+@dp.message(Command("backup"))
+async def cmd_backup(message: Message):
+    uid = str(message.from_user.id) if message.from_user else ""
+    if not ADMIN_IDS or uid not in ADMIN_IDS:
+        await message.answer("Команда доступна только администраторам.", reply_markup=main_keyboard())
+        return
+
+    backup_path = create_db_backup()
+    data = backup_path.read_bytes()
+    await message.answer_document(
+        BufferedInputFile(data, filename=backup_path.name),
+        caption=f"✅ Бэкап SQLite готов ({len(data)} байт).",
+    )
+
+
 @dp.message(Command("bonus"))
 @dp.message(F.text == "🎁 Бонус")
 async def cmd_bonus(message: Message):
@@ -374,23 +482,32 @@ async def cmd_bonus(message: Message):
 @dp.message(Command("donate"))
 @dp.message(F.text == "⭐ Поддержать")
 async def cmd_donate(message: Message):
-    pack = DONATE_PACKS["vip_pack_25"]
-    await message.answer_invoice(
-        title="Поддержка Starships Arcade",
-        description=(
-            f"Добровольный донат в Telegram Stars. "
-            f"Даёт VIP-статус в профиле и +{pack['credits']} бонусных кредитов."
-        ),
-        payload="vip_pack_25",
-        currency="XTR",
-        prices=[LabeledPrice(label=pack["label"], amount=pack["stars"])],
+    await message.answer(
+        "⭐ **Выбери пакет поддержки в Telegram Stars:**",
+        parse_mode="Markdown",
+        reply_markup=donate_keyboard(),
     )
+
+
+@dp.callback_query(F.data.startswith("buy:"))
+async def on_buy_callback(callback: CallbackQuery):
+    pack_key = (callback.data or "").split(":", 1)[1]
+    if pack_key not in DONATE_PACKS or not callback.message:
+        await callback.answer("Пакет недоступен", show_alert=False)
+        return
+    await send_donate_invoice(callback.message.chat.id, pack_key)
+    await callback.answer()
 
 
 @dp.pre_checkout_query()
 async def on_pre_checkout(pre_checkout_query: PreCheckoutQuery):
-    if pre_checkout_query.currency != "XTR" or pre_checkout_query.invoice_payload not in DONATE_PACKS:
-        await pre_checkout_query.answer(ok=False, error_message="Неизвестный пакет поддержки.")
+    pack = DONATE_PACKS.get(pre_checkout_query.invoice_payload)
+    if (
+        pre_checkout_query.currency != "XTR"
+        or not pack
+        or int(pre_checkout_query.total_amount) != int(pack["stars"])
+    ):
+        await pre_checkout_query.answer(ok=False, error_message="Некорректный пакет или сумма.")
         return
     await pre_checkout_query.answer(ok=True)
 
@@ -439,6 +556,7 @@ async def on_successful_payment(message: Message):
         balance = conn.execute("SELECT credits FROM players WHERE user_id = ?", (uid,)).fetchone()["credits"]
         conn.commit()
 
+    log.info("Stars payment recorded: uid=%s stars=%s charge_id=%s", uid, stars_paid, charge_id)
     await message.answer(
         f"⭐ Спасибо за поддержку! Начислено **+{credits_granted} кредитов**, VIP обновлён.\n"
         f"Баланс: **{int(balance)}**.",
@@ -486,7 +604,7 @@ async def handle_web_app_data(message: Message):
         skin = "neon"
 
     if score > 250_000 and kills < 20:
-        print(f"[WARN] suspicious web_app_data uid={uid} mode={mode} score={score} kills={kills} wave={wave}")
+        log.warning("Suspicious web_app_data uid=%s mode=%s score=%s kills=%s wave=%s", uid, mode, score, kills, wave)
 
     now_iso = datetime.now(timezone.utc).isoformat()
 
