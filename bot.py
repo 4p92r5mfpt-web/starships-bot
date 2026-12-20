@@ -653,10 +653,25 @@ async def cmd_start(message: Message):
         if (me.username and message.from_user)
         else ""
     )
-    extra = f"\n\n⚔️ Ссылка для дуэли: `{duel_link}`" if duel_link else ""
+    pilot_name = (
+        (message.from_user.first_name or message.from_user.full_name or "Пилот")[:32]
+        if message.from_user
+        else "Пилот"
+    )
+    season = current_season_key()
+    duel_block = f"\n⚔️ Твоя ссылка для дуэли: `{duel_link}`" if duel_link else ""
+
+    welcome_text = (
+        f"🚀 **Добро пожаловать на борт, {pilot_name}!**\n"
+        f"Сезон `{season}` активен — открывай ангар, выбивай рекорды и забирай ежедневные бонусы.\n\n"
+        f"• **Режимы:** `/mode_top` · **Сезон:** `/season` · **Профиль:** `/stats`\n"
+        f"• **Промокоды:** `/redeem <КОД>` · **Покупки Stars:** `/purchases`\n"
+        f"• **Помощь и баги:** кнопка **💬 Саппорт** или `/bug <описание>`"
+        f"{duel_block}"
+    )
 
     await message.answer(
-        f"Бот готов к вылету. Выбирай режим в ангаре, бей рекорды и забирай бонусы:{extra}",
+        welcome_text,
         parse_mode="Markdown",
         reply_markup=main_keyboard(),
     )
@@ -923,6 +938,131 @@ async def cmd_user(message: Message):
     )
 
 
+@dp.message(Command("grant"))
+async def cmd_grant(message: Message):
+    uid = str(message.from_user.id) if message.from_user else ""
+    if not is_admin(uid):
+        await message.answer("Команда доступна только администраторам.", reply_markup=main_keyboard())
+        return
+
+    parts = (message.text or "").split()
+    if len(parts) < 3 or not parts[1].strip().isdigit():
+        await message.answer(
+            "Использование: `/grant <telegram_id> <credits> [title|clear]`",
+            parse_mode="Markdown",
+        )
+        return
+
+    target_id = parts[1].strip()
+    try:
+        delta_credits = int(parts[2])
+    except ValueError:
+        await message.answer("Количество кредитов должно быть целым числом.")
+        return
+
+    title_arg = parts[3].strip()[:24] if len(parts) >= 4 else None
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE;")
+        player = conn.execute("SELECT user_id, name, title FROM players WHERE user_id = ?", (target_id,)).fetchone()
+        if not player:
+            conn.commit()
+            await message.answer("Игрок не найден в БД (он должен хотя бы раз открыть бота).")
+            return
+
+        if title_arg == "clear":
+            conn.execute(
+                """
+                UPDATE players
+                SET credits = MAX(0, credits + ?), title = NULL, updated_at = ?
+                WHERE user_id = ?
+                """,
+                (delta_credits, now_iso, target_id),
+            )
+        elif title_arg:
+            conn.execute(
+                """
+                UPDATE players
+                SET credits = MAX(0, credits + ?), title = ?, updated_at = ?
+                WHERE user_id = ?
+                """,
+                (delta_credits, title_arg, now_iso, target_id),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE players
+                SET credits = MAX(0, credits + ?), updated_at = ?
+                WHERE user_id = ?
+                """,
+                (delta_credits, now_iso, target_id),
+            )
+
+        updated = conn.execute(
+            "SELECT credits, title FROM players WHERE user_id = ?",
+            (target_id,),
+        ).fetchone()
+        conn.commit()
+
+    title_info = (
+        f" · титул: **{updated['title']}**"
+        if updated["title"]
+        else " · титул снят"
+        if title_arg == "clear"
+        else ""
+    )
+    await message.answer(
+        f"✅ Выдано `{target_id}`: **{'+' if delta_credits >= 0 else ''}{delta_credits} 🪙** "
+        f"(баланс: **{int(updated['credits'])}**){title_info}.",
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(Command("broadcast"))
+async def cmd_broadcast(message: Message):
+    uid = str(message.from_user.id) if message.from_user else ""
+    if not is_admin(uid):
+        await message.answer("Команда доступна только администраторам.", reply_markup=main_keyboard())
+        return
+
+    parts = (message.text or "").split(maxsplit=1)
+    text = parts[1].strip() if len(parts) > 1 else ""
+    if len(text) < 3:
+        await message.answer("Использование: `/broadcast <текст объявления>`", parse_mode="Markdown")
+        return
+
+    with get_conn() as conn:
+        user_ids = [r["user_id"] for r in conn.execute("SELECT user_id FROM players").fetchall()]
+
+    if not user_ids:
+        await message.answer("В базе пока нет игроков для рассылки.")
+        return
+
+    status_msg = await message.answer(f"📣 Начинаю рассылку по {len(user_ids)} игрокам...")
+    sent = 0
+    failed = 0
+
+    for target_id in user_ids:
+        if not target_id.isdigit():
+            continue
+        try:
+            await bot.send_message(
+                int(target_id),
+                f"📣 **Объявление Starships Arcade:**\n{text[:2000]}",
+                parse_mode="Markdown",
+            )
+            sent += 1
+        except Exception:
+            failed += 1
+        await asyncio.sleep(0.05)
+
+    await status_msg.edit_text(
+        f"✅ Рассылка завершена: доставлено **{sent}**, ошибок/блок: **{failed}**.",
+        parse_mode="Markdown",
+    )
+
+
 @dp.message(Command("health"))
 async def cmd_health(message: Message):
     uid = str(message.from_user.id) if message.from_user else ""
@@ -985,6 +1125,75 @@ async def cmd_promo_create(message: Message):
         conn.commit()
 
     await message.answer(f"✅ Промокод `{code}` готов: **+{credits} 🪙**, лимит **{max_uses}**.", parse_mode="Markdown")
+
+
+@dp.message(Command("promo_list"))
+async def cmd_promo_list(message: Message):
+    uid = str(message.from_user.id) if message.from_user else ""
+    if not is_admin(uid):
+        await message.answer("Команда доступна только администраторам.", reply_markup=main_keyboard())
+        return
+
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT code, credits, title, uses_count, max_uses, created_at
+            FROM promo_codes
+            ORDER BY created_at DESC
+            LIMIT 25
+            """
+        ).fetchall()
+
+    if not rows:
+        await message.answer("Промокодов пока нет. Создать: `/promo_create <КОД> <КРЕДИТЫ> [ЛИМИТ]`", parse_mode="Markdown")
+        return
+
+    lines = ["🎟️ **Промокоды (последние 25):**"]
+    for r in rows:
+        used = int(r["uses_count"])
+        limit = int(r["max_uses"])
+        status = "исчерпан" if used >= limit else "активен"
+        title_part = f" · титул `{r['title']}`" if r["title"] else ""
+        lines.append(
+            f"• `{r['code']}`: **+{int(r['credits'])} 🪙**{title_part} · "
+            f"**{used}/{limit}** ({status}) · `{str(r['created_at'])[:10]}`"
+        )
+
+    await message.answer("\n".join(lines), parse_mode="Markdown")
+
+
+@dp.message(Command("promo_disable"))
+async def cmd_promo_disable(message: Message):
+    uid = str(message.from_user.id) if message.from_user else ""
+    if not is_admin(uid):
+        await message.answer("Команда доступна только администраторам.", reply_markup=main_keyboard())
+        return
+
+    parts = (message.text or "").split(maxsplit=1)
+    code = parts[1].strip().upper()[:24] if len(parts) > 1 else ""
+    if not code:
+        await message.answer("Использование: `/promo_disable <КОД>`", parse_mode="Markdown")
+        return
+
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE;")
+        row = conn.execute(
+            "SELECT code, uses_count, max_uses FROM promo_codes WHERE code = ?",
+            (code,),
+        ).fetchone()
+        if not row:
+            conn.commit()
+            await message.answer(f"Промокод `{code}` не найден.", parse_mode="Markdown")
+            return
+
+        limit = max(int(row["max_uses"]), int(row["uses_count"]))
+        conn.execute(
+            "UPDATE promo_codes SET max_uses = ?, uses_count = ? WHERE code = ?",
+            (limit, limit, code),
+        )
+        conn.commit()
+
+    await message.answer(f"🛑 Промокод `{code}` отключён.", parse_mode="Markdown")
 
 
 @dp.message(Command("redeem"))
