@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Starships Game</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0b0f19;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      touch-action: none;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    #hud {
+      position: fixed;
+      top: 12px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 16px;
+      font-weight: 700;
+      pointer-events: none;
+      text-shadow: 0 2px 6px rgba(0,0,0,0.8);
+    }
+    #overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(11, 15, 25, 0.85);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      text-align: center;
+      padding: 20px;
+    }
+    #overlay h1 { font-size: 28px; color: #38bdf8; }
+    #overlay p { font-size: 15px; color: #cbd5e1; max-width: 280px; }
+    button {
+      background: #38bdf8;
+      color: #0b0f19;
+      border: none;
+      padding: 14px 28px;
+      font-size: 17px;
+      font-weight: 700;
+      border-radius: 12px;
+      cursor: pointer;
+    }
+    button:active { transform: scale(0.96); }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div>Счёт: <span id="score">0</span></div>
+    <div>Рекорд: <span id="best">0</span></div>
+  </div>
+
+  <canvas id="game"></canvas>
+
+  <div id="overlay">
+    <h1 id="title">🚀 Starships</h1>
+    <p id="desc">Двигай пальцем по экрану, уклоняйся от астероидов и собирай звёзды!</p>
+    <button id="startBtn">Играть</button>
+    <button id="sendBtn" class="hidden">Отправить счёт боту</button>
+  </div>
+
+  <script>
+    const tg = window.Telegram?.WebApp;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+    }
+
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+    const scoreEl = document.getElementById("score");
+    const bestEl = document.getElementById("best");
+    const overlay = document.getElementById("overlay");
+    const titleEl = document.getElementById("title");
+    const descEl = document.getElementById("desc");
+    const startBtn = document.getElementById("startBtn");
+    const sendBtn = document.getElementById("sendBtn");
+
+    let W, H;
+    function resize() {
+      W = canvas.width = window.innerWidth;
+      H = canvas.height = window.innerHeight;
+    }
+    resize();
+    window.addEventListener("resize", resize);
+
+    let bestScore = Number(localStorage.getItem("starships_best") || 0);
+    bestEl.textContent = bestScore;
+
+    let running = false;
+    let score = 0;
+    let frame = 0;
+    let player = { x: 0, y: 0, r: 18 };
+    let obstacles = [];
+    let stars = [];
+    let bgStars = Array.from({ length: 60 }, () => ({
+      x: Math.random() * W,
+      y: Math.random() * H,
+      s: Math.random() * 2 + 0.5,
+      v: Math.random() * 1.5 + 0.5
+    }));
+
+    function resetGame() {
+      score = 0;
+      frame = 0;
+      obstacles = [];
+      stars = [];
+      player.x = W / 2;
+      player.y = H - 100;
+      scoreEl.textContent = "0";
+    }
+
+    function movePlayer(clientX, clientY) {
+      if (!running) return;
+      player.x = Math.max(player.r, Math.min(W - player.r, clientX));
+      player.y = Math.max(player.r + 40, Math.min(H - player.r - 20, clientY - 30));
+    }
+
+    canvas.addEventListener("touchmove", (e) => {
+      const t = e.touches[0];
+      movePlayer(t.clientX, t.clientY);
+    }, { passive: true });
+
+    canvas.addEventListener("mousemove", (e) => {
+      if (e.buttons === 1) movePlayer(e.clientX, e.clientY);
+    });
+
+    function spawnObjects() {
+      const speedBoost = Math.min(score / 40, 4);
+      if (frame % Math.max(22, 42 - Math.floor(score / 10)) === 0) {
+        const r = Math.random() * 16 + 14;
+        obstacles.push({
+          x: Math.random() * (W - r * 2) + r,
+          y: -r,
+          r,
+          v: Math.random() * 2.5 + 3.2 + speedBoost
+        });
+      }
+      if (frame % 55 === 0) {
+        stars.push({
+          x: Math.random() * (W - 30) + 15,
+          y: -15,
+          r: 12,
+          v: 3.5 + speedBoost * 0.5
+        });
+      }
+    }
+
+    function dist(a, b) {
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    }
+
+    function endGame() {
+      running = false;
+      if (score > bestScore) {
+        bestScore = score;
+        localStorage.setItem("starships_best", String(bestScore));
+        bestEl.textContent = bestScore;
+      }
+      titleEl.textContent = "💥 Столкновение!";
+      descEl.textContent = `Твой счёт: ${score}. Рекорд: ${bestScore}`;
+      startBtn.textContent = "Ещё раз";
+      sendBtn.classList.remove("hidden");
+      overlay.classList.remove("hidden");
+    }
+
+    function loop() {
+      ctx.fillStyle = "#0b0f19";
+      ctx.fillRect(0, 0, W, H);
+
+      // Звёздное небо
+      ctx.fillStyle = "rgba(255,255,255,0.6)";
+      for (const b of bgStars) {
+        b.y += b.v;
+        if (b.y > H) { b.y = -4; b.x = Math.random() * W; }
+        ctx.fillRect(b.x, b.y, b.s, b.s);
+      }
+
+      if (!running) {
+        requestAnimationFrame(loop);
+        return;
+      }
+
+      frame++;
+      spawnObjects();
+
+      // Астероиды
+      ctx.fillStyle = "#ef4444";
+      for (let i = obstacles.length - 1; i >= 0; i--) {
+        const o = obstacles[i];
+        o.y += o.v;
+        ctx.beginPath();
+        ctx.arc(o.x, o.y, o.r, 0, Math.PI * 2);
+        ctx.fill();
+        if (dist(player, o) < player.r + o.r - 4) {
+          endGame();
+          requestAnimationFrame(loop);
+          return;
+        }
+        if (o.y - o.r > H) obstacles.splice(i, 1);
+      }
+
+      // Звёзды (очки)
+      ctx.fillStyle = "#facc15";
+      for (let i = stars.length - 1; i >= 0; i--) {
+        const s = stars[i];
+        s.y += s.v;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+        if (dist(player, s) < player.r + s.r) {
+          score += 5;
+          scoreEl.textContent = score;
+          stars.splice(i, 1);
+          continue;
+        }
+        if (s.y - s.r > H) stars.splice(i, 1);
+      }
+
+      // Пассивный счёт за выживание
+      if (frame % 30 === 0) {
+        score += 1;
+        scoreEl.textContent = score;
+      }
+
+      // Корабль игрока
+      ctx.fillStyle = "#38bdf8";
+      ctx.beginPath();
+      ctx.moveTo(player.x, player.y - player.r - 6);
+      ctx.lineTo(player.x - player.r, player.y + player.r);
+      ctx.lineTo(player.x + player.r, player.y + player.r);
+      ctx.closePath();
+      ctx.fill();
+
+      requestAnimationFrame(loop);
+    }
+
+    startBtn.addEventListener("click", () => {
+      resetGame();
+      overlay.classList.add("hidden");
+      sendBtn.classList.add("hidden");
+      running = true;
+    });
+
+    sendBtn.addEventListener("click", () => {
+      if (tg) {
+        tg.sendData(JSON.stringify({ action: "game_score", score }));
+      } else {
+        alert(`Счёт ${score} (вне Telegram sendData не работает)`);
+      }
+    });
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
